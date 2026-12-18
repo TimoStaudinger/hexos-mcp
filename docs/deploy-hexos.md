@@ -186,9 +186,11 @@ I haven't written such a script. Stick to Install via YAML unless you need HexOS
 
 ## 8. Check that it works
 
-From a computer on your LAN:
+From a computer on your LAN. First put the bearer token from section 6 into a shell variable. `read -s` keeps it out of your shell history and off the screen:
 
 ```sh
+read -rs TOKEN   # paste the token, press Enter
+
 # Health check, no token needed
 curl -fsS http://<box-ip>:8765/healthz
 
@@ -202,13 +204,18 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST http://<box-ip>:8765/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-If the container keeps restarting, check the app's logs in the TrueNAS UI. hexos-mcp exits with a clear message when:
+If the container keeps restarting, check the app's logs in the TrueNAS UI. hexos-mcp refuses to start, with a clear message, when:
 
-- a setting is missing,
-- it can't read a secrets file,
-- the certificate doesn't match.
+- a setting is missing or invalid,
+- it can't read a secrets file.
 
-A successful `initialize` doesn't contact TrueNAS yet. The first tool call does. So ask Claude for `system_overview` to test the TrueNAS side.
+Everything that involves TrueNAS happens later. A successful `initialize` doesn't contact TrueNAS; the first tool call does. So a container that looks healthy (`/healthz` answers, `initialize` returns 200) can still fail every tool call, when:
+
+- the certificate doesn't match `TRUENAS_CERT_FINGERPRINT`,
+- TrueNAS can't be reached at `TRUENAS_HOST`,
+- the login is rejected. After a rejected login, hexos-mcp waits 60 seconds before trying again, to stay clear of TrueNAS's login lockout.
+
+The tool call then returns an error, and the details (including the address it tried) are in the app's log. Ask Claude for `system_overview` to test the TrueNAS side.
 
 ## 9. Connect Claude
 
@@ -255,7 +262,8 @@ Ways to get the public URL:
 - **C2. Cloudflare Tunnel.** Install the **cloudflared** app from the TrueNAS community catalog, which takes a tunnel token [TN7]. In Cloudflare, route a public hostname to `http://<box-ip>:8765`.
   - The tunnel is outbound-only, so no inbound port is opened [CF1].
   - You need a domain on Cloudflare, and Cloudflare terminates TLS, so it sees the bearer token. Both are **(unverified here)**.
-  - Don't put Cloudflare Access in front: claude.ai can't complete an interactive sign-in. Access service-token headers are custom header names that Anthropic must approve [C1] **(unverified)**.
+  - Don't put Cloudflare Access's ordinary **browser login** in front: claude.ai's connector can't complete an interactive sign-in page. Access service-token headers are custom header names that Anthropic must approve [C1] **(unverified)**.
+  - Access's **Managed OAuth** mode is different: it makes Access an OAuth server that claude.ai can talk to. It is the planned upgrade path in [`docs/auth.md`](auth.md) (option D), but untested end-to-end and it needs a code change in hexos-mcp.
   - A WAF rule that only allows Anthropic's published egress IPs is a sensible extra layer [C1][C2].
 - **C3. Tailscale Funnel.** Funnel publishes a node's service at `https://<node>.<tailnet>.ts.net`.
   - It only uses ports 443, 8443 or 10000. It needs MagicDNS, HTTPS certificates and a `funnel` node attribute [T2].
@@ -265,8 +273,10 @@ Ways to get the public URL:
 
 Whichever you pick, the bearer token is the only lock on a server that can read your whole NAS configuration. So:
 
-- keep the token long (64 hex characters),
+- keep the token long and random: `openssl rand -hex 32` (64 hex characters), never a word or a pattern,
 - keep the TrueNAS user read-only,
+- **once the server has a public address, use that HTTPS address from every client, Claude Code included.** Port 8765 on the LAN is plain HTTP, and the same token opens the public address. Anyone who can watch your LAN traffic (a compromised device, guest Wi-Fi without isolation) could read the token there. Keep the LAN address for the health check, which needs no token,
+- if the token may have leaked, rotate it: write a new one to `mcp_auth_token`, restart the app, and re-add the connector in each client,
 - remove the connector when you no longer need it.
 
 ## 10. HexOS Anywhere: should you use it?
@@ -322,13 +332,45 @@ If neither shows an Anywhere tab, Anywhere isn't an option for hexos-mcp.
 - **What the relay sees.** It sees the address visited, your visitor's IP, the time and the data volume, but not the content [H1]. HexOS keeps visitor-IP connection logs for 7 days [H14].
 - **Terms.** They describe forwarding encrypted traffic without decrypting it, and allow HexOS to request certificates for your hostnames [H15].
 
+### Setting it up (the chosen setup for this project)
+
+This is the configuration chosen in [`docs/auth.md`](auth.md): HexOS Anywhere with the static bearer token, read-only tools only.
+
+1. **Install and check on the LAN first** (sections 6–8), with a token from `openssl rand -hex 32`.
+2. **Turn on Anywhere for `hexos-mcp`** in the HexOS dashboard, if it has an **Anywhere** tab. If it doesn't, stop here and use Cloudflare Tunnel (C2).
+3. **Turn "Require sign-in" off for this app only.** Leave it on for every other app.
+4. **Don't add geo-restrictions** unless the region of Anthropic's egress IPs is allowed (see above).
+5. **Test from outside your network**, e.g. a phone on mobile data:
+
+   ```sh
+   read -rs TOKEN   # paste the token
+   URL=https://hexos-mcp.<server-label>.relay.hexos.com
+
+   # Health check: expect {"status": "ok"}. Proves the relay reaches the app.
+   curl -fsS "$URL/healthz"
+
+   # No token: expect 401. If you get a HexOS sign-in page or a redirect, "Require sign-in" is still on.
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "$URL/mcp"
+
+   # With the token: expect 200. Proves /mcp and the Authorization header get through.
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "$URL/mcp" \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -H 'Accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+   ```
+
+6. **Connect the clients to the HTTPS address only:**
+   - claude.ai / Desktop / mobile: add a custom connector with URL `$URL/mcp` and the request header `authorization: Bearer <token>` (section 9C).
+   - Claude Code: `claude mcp add --transport http hexos <URL>/mcp --header "Authorization: Bearer <token>"`.
+7. **Don't add write tools to a server exposed this way.** If you ever want them, move to the upgrade path in [`docs/auth.md`](auth.md) first.
+
 ### Compared with the alternatives
 
 | | HexOS Anywhere | Tailscale | Cloudflare Tunnel | LAN only |
 |---|---|---|---|---|
 | claude.ai connector | probably, with sign-in off | no | yes | no |
 | Claude Code | yes | yes | yes | yes |
-| Extra login in front | must be **off** for MCP | the tailnet itself is the gate | Cloudflare Access would break claude.ai | none |
+| Extra login in front | must be **off** for MCP | the tailnet itself is the gate | Access browser login would break claude.ai; Managed OAuth is the upgrade path ([`auth.md`](auth.md), unverified) | none |
 | Third party sees plaintext | no [H1] | no | yes, Cloudflare (unverified) | no |
 | Restrict to Anthropic's IPs | no, blocklist only [H1] | n/a | yes, WAF (unverified) | n/a |
 | Cost | $29/yr [H1] | free tier | free tier (unverified) | free |
