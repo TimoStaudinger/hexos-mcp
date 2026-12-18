@@ -30,9 +30,10 @@ def build_server(client: TrueNASCallable, host: str = "0.0.0.0", port: int = 876
     @mcp.tool(annotations=READ_ONLY)
     async def list_apps() -> dict[str, Any]:
         """List installed apps with state (RUNNING/STOPPED/CRASHED/...), version, container images, update
-        availability and web portals. Apps installed from the HexOS app catalog are managed by HexOS - changes
-        to them belong in the HexOS dashboard. Whether an app is HexOS-managed is not detected yet ("unknown");
-        truenas_custom_app=true means it was installed as a custom/YAML app."""
+        availability and web portals. hexos_managed: "hexos_itself" for the app that is HexOS (never change it
+        in TrueNAS), "no" for custom Compose/YAML apps (HexOS doesn't create those), "unknown" for catalog
+        apps - HexOS installs its curated apps as normal TrueNAS catalog apps, so they can't be told apart
+        yet. Changes to HexOS catalog apps belong in the HexOS dashboard."""
         return await tools.list_apps(client)
 
     @mcp.tool(annotations=READ_ONLY)
@@ -52,15 +53,15 @@ def build_server(client: TrueNASCallable, host: str = "0.0.0.0", port: int = 876
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_folders() -> dict[str, Any]:
-        """List storage folders with size and SMB/NFS shares. PROVISIONAL: these are raw TrueNAS datasets
-        (internal ones hidden); the exact mapping to HexOS folders is not known yet, so say so to the user.
-        HexOS folders should be created/changed in the HexOS dashboard."""
+        """List datasets (internal ones hidden) with size and SMB/NFS shares. hexos_folder=true marks datasets
+        that HexOS shows as folders: HexOS treats a dataset as a folder when it has an SMB share. Which name HexOS
+        displays is not verified yet. HexOS folders should be created/changed in the HexOS dashboard."""
         return await tools.list_folders(client)
 
     @mcp.tool(annotations=READ_ONLY)
     async def folder_details(folder: str) -> dict[str, Any]:
         """Details for one folder by name, dataset name (pool/name) or path (/mnt/pool/name): usage, shares,
-        key ZFS properties, snapshot count, sub-folders. PROVISIONAL mapping - see list_folders."""
+        key ZFS properties, snapshot count, sub-folders, and whether HexOS shows it as a folder (see list_folders)."""
         return await tools.folder_details(client, folder)
 
     @mcp.tool(

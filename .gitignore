@@ -8,3 +8,6 @@ build/
 .pytest_cache/
 .env
 *.key
+
+# Output of scripts/discover_hexos_mapping.py (review before sharing)
+hexos-discovery*.json

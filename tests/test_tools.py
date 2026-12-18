@@ -11,13 +11,19 @@ from .fake_truenas import FakeTrueNAS
 class AppTools(unittest.IsolatedAsyncioTestCase):
     async def test_list_apps(self):
         out = await tools.list_apps(FakeTrueNAS())
-        self.assertEqual(out["count"], 2)
-        names = [a["name"] for a in out["apps"]]
-        self.assertEqual(names, ["jellyfin", "otel-collector"])
-        otel = out["apps"][1]
+        self.assertEqual(out["count"], 3)
+        apps = {a["name"]: a for a in out["apps"]}
+        self.assertEqual(list(apps), ["hexos", "jellyfin", "otel-collector"])
+        otel = apps["otel-collector"]
         self.assertEqual(otel["images"], ["otel/opentelemetry-collector-contrib:0.115.0"])
         self.assertTrue(otel["truenas_custom_app"])
-        self.assertEqual(otel["hexos_managed"], "unknown")
+        self.assertEqual(otel["truenas_install_kind"], "compose_yaml")
+        self.assertEqual(otel["hexos_managed"], "no")
+        jellyfin = apps["jellyfin"]
+        self.assertEqual(jellyfin["truenas_install_kind"], "catalog")
+        self.assertEqual(jellyfin["truenas_catalog_app"], {"name": "jellyfin", "train": "community", "version": "1.2.3"})
+        self.assertEqual(jellyfin["hexos_managed"], "unknown")
+        self.assertEqual(apps["hexos"]["hexos_managed"], "hexos_itself")
 
     async def test_app_details_custom_compose_is_parsed_and_redacted(self):
         out = await tools.app_details(FakeTrueNAS(), "otel-collector")
@@ -62,9 +68,12 @@ class SystemAndStorage(unittest.IsolatedAsyncioTestCase):
         out = await tools.system_overview(FakeTrueNAS())
         self.assertEqual(out["truenas_version"], "25.04.2")
         self.assertEqual(out["hexos_version"], "unknown")
+        self.assertEqual(out["hexos_app"]["installed"], True)
+        self.assertEqual(out["hexos_app"]["state"], "RUNNING")
+        self.assertEqual(out["hexos_app"]["images"], ["eshtek/hexos:latest"])
         self.assertEqual(out["pools"][0]["used_percent"], 25.0)
         self.assertEqual(len(out["active_alerts"]), 2)  # dismissed one dropped
-        self.assertEqual(out["apps_by_state"], {"RUNNING": 1, "STOPPED": 1})
+        self.assertEqual(out["apps_by_state"], {"RUNNING": 2, "STOPPED": 1})
 
     async def test_overview_degrades_gracefully(self):
         out = await tools.system_overview(FakeTrueNAS(failing={"alert.list"}))
@@ -84,16 +93,33 @@ class SystemAndStorage(unittest.IsolatedAsyncioTestCase):
 class Folders(unittest.IsolatedAsyncioTestCase):
     async def test_list_folders_dedupes_and_hides_internal(self):
         out = await tools.list_folders(FakeTrueNAS())
-        names = [f["dataset"] for f in out["folders"]]
-        self.assertEqual(names, ["tank", "tank/Media"])
-        self.assertEqual(out["mapping"]["status"], "provisional")
-        media = out["folders"][1]
+        folders = {f["dataset"]: f for f in out["folders"]}
+        self.assertEqual(list(folders), ["tank", "tank/Media", "tank/hexos-backups"])
+        self.assertEqual(out["mapping"]["status"], "partial")
+        media = folders["tank/Media"]
         self.assertEqual(media["shares"][0]["name"], "Media")
+        self.assertTrue(media["hexos_folder"])
+        self.assertFalse(folders["tank"]["hexos_folder"])
+        self.assertEqual(folders["tank/hexos-backups"]["hexos_role"], "buddy_backup_hosting")
+        self.assertNotIn("hexos_role", media)
+        self.assertEqual([(s["path"], s["name"]) for s in out["shares_not_on_a_dataset"]],
+                         [("/mnt/tank/Media/Kids", "Kids")])
+
+    async def test_nfs_share_alone_is_not_a_hexos_folder(self):
+        fake = FakeTrueNAS(overrides={
+            "sharing.smb.query": [],
+            "sharing.nfs.query": [{"path": "/mnt/tank/Media", "enabled": True, "ro": False}],
+        })
+        out = await tools.list_folders(fake)
+        media = next(f for f in out["folders"] if f["dataset"] == "tank/Media")
+        self.assertEqual(media["shares"][0]["protocol"], "nfs")
+        self.assertFalse(media["hexos_folder"])
 
     async def test_folder_details(self):
         out = await tools.folder_details(FakeTrueNAS(), "Media")
         self.assertEqual(out["dataset"], "tank/Media")
         self.assertEqual(out["snapshot_count"], 12)
         self.assertEqual(out["properties"]["compression"], "LZ4")
+        self.assertTrue(out["hexos_folder"])
         with self.assertRaises(TrueNASError):
             await tools.folder_details(FakeTrueNAS(), "Nope")

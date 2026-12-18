@@ -40,10 +40,7 @@ def _containers(app: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _images(app: dict[str, Any]) -> list[str]:
-    images = {c.get("image") for c in _containers(app) if c.get("image")}
-    workloads = app.get("active_workloads") or {}
-    images.update(i for i in workloads.get("images") or [] if isinstance(i, str))
-    return sorted(images)
+    return hexos.app_images(app)
 
 
 def _summarize_alert(alert: dict[str, Any]) -> dict[str, Any]:
@@ -166,7 +163,10 @@ async def system_overview(client: TrueNASCallable) -> dict[str, Any]:
     info = await client.call("system.info") or {}
     pools = await _optional(client, errors, "pool.query")  # VERIFY
     alerts = await _optional(client, errors, "alert.list")
-    apps = await _optional(client, errors, "app.query", [], {"select": ["name", "state"]})
+    apps = await _optional(
+        client, errors, "app.query", [],
+        {"select": ["name", "state", "custom_app", "human_version", "version", "metadata", "active_workloads"]},
+    )
 
     app_states: dict[str, int] = {}
     for a in apps or []:
@@ -176,6 +176,7 @@ async def system_overview(client: TrueNASCallable) -> dict[str, Any]:
         "hostname": info.get("hostname"),
         "truenas_version": info.get("version"),
         "hexos_version": hexos.hexos_version(info),
+        "hexos_app": hexos.hexos_app_summary(apps),
         "uptime_seconds": info.get("uptime_seconds"),
         "model": info.get("model"),
         "cores": info.get("cores"),
@@ -322,13 +323,20 @@ def _shares_by_path(smb: Any, nfs: Any) -> dict[str, list[dict[str, Any]]]:
 
 def _dataset_summary(d: dict[str, Any], shares: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     mountpoint = d.get("mountpoint")
-    return {
-        "dataset": d.get("id") or d.get("name"),
+    name = str(d.get("id") or d.get("name"))
+    own_shares = shares.get(mountpoint, []) if mountpoint else []
+    summary = {
+        "dataset": name,
         "path": mountpoint,
+        "hexos_folder": hexos.is_hexos_folder([s.get("name") or "" for s in own_shares if s["protocol"] == "smb"]),
         "used_bytes": _parsed(d.get("used")),
         "available_bytes": _parsed(d.get("available")),
-        "shares": shares.get(mountpoint, []) if mountpoint else [],
+        "shares": own_shares,
     }
+    role = hexos.dataset_role(name)
+    if role:
+        summary["hexos_role"] = role
+    return summary
 
 
 async def _datasets_and_shares(client: TrueNASCallable, errors: dict[str, str]):
@@ -345,9 +353,17 @@ async def _datasets_and_shares(client: TrueNASCallable, errors: dict[str, str]):
 async def list_folders(client: TrueNASCallable) -> dict[str, Any]:
     errors: dict[str, str] = {}
     datasets, shares = await _datasets_and_shares(client, errors)
+    mountpoints = {d.get("mountpoint") for d in datasets}
     result: dict[str, Any] = {
         "mapping": hexos.folder_mapping_status(),
         "folders": [_dataset_summary(d, shares) for d in datasets],
+        # HexOS shows shares as folders; these point at a directory, not a dataset of their own.
+        "shares_not_on_a_dataset": [
+            {"path": path, **s}
+            for path, path_shares in sorted(shares.items())
+            if path not in mountpoints
+            for s in path_shares
+        ],
     }
     if errors:
         result["partial_errors"] = errors
