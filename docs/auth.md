@@ -1,6 +1,6 @@
 # ADR: Client authentication for hexos-mcp ("Can I use OAuth / my HexOS user?")
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18), with the user's choices recorded in section 4
 - **Date:** 2026-12-18
 - **Scope:** How MCP clients authenticate to hexos-mcp. The separate leg from hexos-mcp to TrueNAS is covered only where it matters (section 5).
 
@@ -11,11 +11,11 @@ Citations like [S3] point to the [Sources](#sources) list at the end. All source
 - **"My HexOS user": no.** HexOS has no public OAuth or OIDC provider and no public API [S20–S23]. We will not build on the private `api.hexos.com` API.
 - **"OAuth": not needed today.** The MCP spec makes authorization optional [S1]. Every Claude surface can send a static bearer token [S6, S7, S9], so the current token keeps working.
 - **The real limit is reachability, not auth.** claude.ai, Claude Desktop and Claude mobile reach custom connectors from Anthropic's cloud over public HTTPS on port 443 [S7]. A LAN-only server works only from Claude Code.
-- **Decision:**
-  - Keep the static bearer token as the default.
-  - Make the auth layer pluggable now (done in this branch).
-  - If you want claude.ai or mobile access, put the server behind **Cloudflare Tunnel + Cloudflare Access**. Access then plays the OAuth role, with a GitHub, Google or one-time-PIN login restricted to your own email address.
-  - Don't run our own authorization server. Don't map identities to TrueNAS users.
+- **Decision (the user's choice):**
+  - The server must be reachable from Claude Code and from claude.ai, Desktop and mobile, so it needs a public HTTPS address.
+  - **Now:** HexOS Anywhere (which the user already has) with "Require sign-in" off for this app only, plus the static bearer token, generated with `openssl rand -hex 32`. The server stays read-only. This is option C with HexOS Anywhere as the public path.
+  - **Upgrade path:** Cloudflare Tunnel + Cloudflare Access in **Managed OAuth** mode (option D), if write tools are ever added or per-person access is wanted.
+  - Make the auth layer pluggable now (done in this branch). Don't run our own authorization server. Don't map identities to TrueNAS users.
 
 ## 1. Context
 
@@ -127,7 +127,7 @@ Each option is rated for a home user on setup effort, security, what it enables,
 - **Enables:** Claude Code from anywhere on your tailnet.
 - **Breaks:** claude.ai, Desktop and mobile connectors, because Anthropic's cloud is not on your tailnet.
 
-### C. Public HTTPS plus the static token (Tailscale Funnel or Cloudflare Tunnel without Access)
+### C. Public HTTPS plus the static token (HexOS Anywhere, Tailscale Funnel, or Cloudflare Tunnel without Access)
 
 - **What it is:**
   - Funnel exposes a local service publicly on ports 443, 8443 or 10000. It is in beta and available on all plans [S12].
@@ -141,7 +141,9 @@ Each option is rated for a home user on setup effort, security, what it enables,
 - **Enables:** every Claude surface, with no code change.
 - **Breaks:** nothing, but the exposure goes up.
 
-### D. Cloudflare Tunnel + Cloudflare Access with Managed OAuth (recommended if you need claude.ai)
+### D. Cloudflare Tunnel + Cloudflare Access with Managed OAuth (the upgrade path)
+
+> **Managed OAuth, not the browser login.** Access's ordinary mode puts an interactive browser sign-in page in front of the app. claude.ai's connector can't complete that, so plain Access breaks claude.ai. That is what `docs/deploy-hexos.md` warns about. This option is different: Managed OAuth makes Access an OAuth authorization server, which claude.ai talks to through the MCP authorization flow **(unverified end-to-end, see below)**.
 
 - **What it is:**
   - **Tunnel:** `cloudflared` makes an outbound-only connection, so there's no port-forward. It's in the TrueNAS community catalog [S18].
@@ -198,12 +200,18 @@ See section 5. **Rejected.**
 
 ## 4. Decision
 
-1. **Now:** keep option A (static bearer token) as the only supported mechanism.
-   - Document Tailscale (option B) as the recommended way to reach the server away from home with Claude Code.
+The user decided (2026-12-18):
+
+- **Surfaces:** Claude Code and claude.ai, Desktop and mobile. So the server needs a public HTTPS address.
+- **Public path:** HexOS Anywhere, which the user already has.
+
+1. **Now:** option C via HexOS Anywhere: the static bearer token as the only supported mechanism, read-only tools only.
+   - Turn Anywhere's "Require sign-in" off for this app only; it would block the MCP client. The token is then the only lock, so generate it with `openssl rand -hex 32` and keep it in the secrets file.
+   - Use the Anywhere HTTPS address from every client, Claude Code included. The LAN port is plain HTTP, and the same token opens the public address.
+   - Still to verify on the box: that a YAML app gets an Anywhere address, and that Anywhere passes `/mcp` and the `Authorization` header through (`docs/deploy-hexos.md`).
    - Refactor client auth into a pluggable `Authenticator` interface (done in this branch, section 6).
-2. **When the user wants claude.ai, Desktop or mobile:** recommend option D (Cloudflare Tunnel + Access Managed OAuth, with an email allowlist).
+2. **Upgrade path (option D):** Cloudflare Tunnel + Access Managed OAuth, with an email allowlist. Trigger it if write tools are ever added, if per-person access is wanted, or if Anywhere doesn't work for a YAML app.
    - Implement a `CloudflareAccessAuthenticator` and run it next to the static token with `AnyOfAuthenticator`, so the LAN keeps working.
-   - Document option C (Funnel + static token) as the simplest alternative and state its exposure plainly.
 3. **Only for several household users, or a strong preference for self-hosting:** option E as a pure resource server using the SDK's `TokenVerifier` and `AuthSettings`. Pin the issuer and audience, and serve RFC 9728 metadata.
 4. **Not planned:**
    - a HexOS-account login (no provider exists)
@@ -268,18 +276,17 @@ No new dependencies or configuration variables were added.
 | Phase | What | Code | User effort |
 |---|---|---|---|
 | 0 (this branch) | Pluggable `Authenticator` and ADR | Done | none |
-| 1 | README: Tailscale Serve recipe for remote Claude Code; Claude Code `--header` example; state that claude.ai needs public HTTPS | Docs only | low |
+| 1 (chosen) | HexOS Anywhere + static token: deploy-guide section with the hardening steps and a test on the box; Claude Code `--header` example; state that claude.ai needs public HTTPS | Docs only | low |
 | 2a (optional) | README: Funnel + static-token recipe for claude.ai, with the exposure warning | Docs only | low |
-| 2b (recommended for claude.ai) | `CloudflareAccessAuthenticator`: validates `Cf-Access-Jwt-Assertion` (JWKS from the team domain, `aud` tag, `exp`). Config: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. Combined with the static token through `AnyOfAuthenticator`. Test end-to-end with claude.ai and Claude Code. | New module, adds a JWT dependency | medium |
+| 2b (upgrade path) | `CloudflareAccessAuthenticator`: validates `Cf-Access-Jwt-Assertion` (JWKS from the team domain, `aud` tag, `exp`). Config: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. Combined with the static token through `AnyOfAuthenticator`. Test end-to-end with claude.ai and Claude Code. | New module, adds a JWT dependency | medium |
 | 3 (only if needed) | OAuth resource-server mode with a self-hosted identity provider: SDK `TokenVerifier` adapter to `Authenticator`, RFC 9728 metadata, issuer and audience pinning. Consider moving to `mcp>=1.30` for `validate_token_resource`, or to 2.x. | Moderate | medium to high |
 
 ## 8. Open questions for the user
 
-1. Which Claude surfaces do you actually need: Claude Code only, or also claude.ai, Desktop or mobile?
-2. Are you willing to expose the server publicly, through Cloudflare (you need a domain there, and Cloudflare terminates TLS) or Tailscale Funnel?
-3. Is it only you, or should other household members have their own identity?
-4. Do you already run Tailscale, Cloudflare, or an identity provider on the box?
-5. Which TrueNAS version does your HexOS box run? This decides whether SCRAM is available for the TrueNAS leg.
+Answered on 2026-12-18: Claude Code plus claude.ai, Desktop and mobile; public exposure via HexOS Anywhere (already in use). Still open:
+
+1. Is it only you, or should other household members have their own identity? (Decides whether option E is ever needed.)
+2. Which TrueNAS version does your HexOS box run? This decides whether SCRAM is available for the TrueNAS leg.
 
 ## Sources
 
