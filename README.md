@@ -26,17 +26,26 @@ The tools use HexOS terms and call the TrueNAS JSON-RPC API (`wss://<box>/api/cu
 
 ## Install on HexOS
 
-1. **Create a read-only TrueNAS user and API key.** In the TrueNAS UI (`https://<box>/ui`), create a user (for example `mcp-readonly`) with a read-only admin role such as `READONLY_ADMIN`. Then create an API key for that user. Don't use your admin account.
-2. **Get the certificate fingerprint.** TrueNAS uses a self-signed certificate by default. From a machine on your LAN, run:
-   ```sh
-   openssl s_client -connect <box>:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
-   ```
-   Check that it matches the certificate shown in the TrueNAS UI (Credentials → Certificates).
-3. **Generate a client token** with `openssl rand -hex 32`.
-4. **Install the app.** In HexOS, open Apps → **Install via YAML** and paste [`compose.yaml`](compose.yaml), with every `<placeholder>` filled in. The sample reads secrets from files in a mounted folder. You can also set `TRUENAS_API_KEY` and `MCP_AUTH_TOKEN` directly, but then they show up in the app's config in the UI.
-5. **Connect your MCP client** to `http://<box>:8765/mcp` (Streamable HTTP) with the header `Authorization: Bearer <token>`.
+The full walkthrough, including how Claude can reach the server and what is still unverified, is in [docs/deploy-hexos.md](docs/deploy-hexos.md). In short:
 
-   Note that this is plain HTTP on your LAN. To reach it from outside, put it behind a TLS reverse proxy or a VPN such as Tailscale. Don't port-forward it.
+1. **Publish the image** (maintainer, once). Push a `v*` tag so the release workflow publishes `ghcr.io/timostaudinger/hexos-mcp:<version>`, then make the GHCR package **public**. New packages are private, and the box pulls without credentials.
+2. **Open the TrueNAS UI.** HexOS has no screens for the next steps. In the Command Deck, go to **Settings** > **TrueNAS** and click **TrueNAS**, or browse to `https://<box>/ui/`.
+3. **Create a read-only user and API key.**
+   - Add a group with the **Read-Only Administrator** privilege, and a user (for example `mcp-readonly`) in it.
+   - Create an API key for that user. Don't use your admin account.
+   - Don't touch HexOS's own `HexOS2` key.
+4. **Get the certificate fingerprint** of the TrueNAS web UI. From a machine on your LAN, run:
+   ```sh
+   openssl s_client -connect <box-ip>:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+   ```
+   If HexOS "direct connections at home" moved the TrueNAS UI off 443, use that port here and in `TRUENAS_HOST`.
+5. **Create the secrets folder.** Put two files, `truenas_api_key` and `mcp_auth_token` (generate the token with `openssl rand -hex 32`), in a folder readable by **uid 568**. That is the TrueNAS `apps` user, which the container runs as.
+6. **Install the app.** In the TrueNAS UI, open Apps > Discover Apps > Custom App > **Install via YAML**. Name the app `hexos-mcp` and paste [`compose.yaml`](compose.yaml) with every `<placeholder>` filled in.
+   - You can also set `TRUENAS_API_KEY` and `MCP_AUTH_TOKEN` directly instead of using files, but then they show up in the app's config.
+7. **Connect Claude** to `http://<box>:8765/mcp` (Streamable HTTP) with the header `Authorization: Bearer <token>`.
+   - **Claude Code** connects from your computer, so a LAN or Tailscale address works.
+   - **claude.ai, Claude Desktop and mobile custom connectors** connect from Anthropic's cloud. They need a public HTTPS URL, such as Cloudflare Tunnel or possibly HexOS Anywhere; see the guide.
+   - Never port-forward 8765.
 
 ## Configuration
 
@@ -70,11 +79,11 @@ If neither `TRUENAS_CERT_FINGERPRINT` nor `TRUENAS_CA_FILE` is set, the server u
 
   This is best effort. A secret stored under an innocent-looking name can slip through.
 - **One persistent connection.** The server logs in to TrueNAS once and keeps the connection open, because TrueNAS rate-limits logins (20 per minute, then a 10-minute cooldown).
-- **Hardened container.** The image runs as a non-root user. The sample compose file sets `read_only`, `no-new-privileges` and `cap_drop: ALL`.
+- **Hardened container.** The image runs as the non-root TrueNAS `apps` user (568:568). The sample compose file sets `read_only` (with a `/tmp` tmpfs), `no-new-privileges` and `cap_drop: ALL`.
 
 ## Known gaps
 
-- **Untested against a real box.** The API method names and response shapes come from the TrueNAS 25.04 API docs, and the unit tests use a mocked client. Calls marked `VERIFY` in `src/hexos_mcp/tools.py` were not confirmed in those docs: `pool.query`, `pool.dataset.query`, `disk.query` and `sharing.smb.query`.
+- **Untested against a real box.** The deployment steps also have open points; see [Needs verification on the box](docs/deploy-hexos.md#needs-verification-on-the-box). The API method names and response shapes come from the TrueNAS 25.04 API docs, and the unit tests use a mocked client. Calls marked `VERIFY` in `src/hexos_mcp/tools.py` were not confirmed in those docs: `pool.query`, `pool.dataset.query`, `disk.query` and `sharing.smb.query`.
 - **HexOS mapping is still unknown.** All of these are marked `TODO(hexos-mapping)` in `src/hexos_mcp/hexos.py` and need discovery on a real box:
   - how HexOS marks apps from its own catalog (`hexos_managed` is reported as `"unknown"`)
   - what a HexOS "folder" is in TrueNAS terms
