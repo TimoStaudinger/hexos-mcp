@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from . import __version__, tools
-from .auth import BearerAuthMiddleware
+from .auth import AuthMiddleware, StaticTokenAuthenticator
 from .config import ConfigError, load_config
 from .guide import GUIDES, INSTRUCTIONS, get_guide
 from .truenas import TrueNASCallable, TrueNASClient
@@ -91,7 +91,8 @@ def main() -> None:
     logging.getLogger(__name__).info("hexos-mcp %s starting with %r", __version__, config)
     client = TrueNASClient(config)
     mcp = build_server(client, config.host, config.port)
-    app = BearerAuthMiddleware(mcp.streamable_http_app(), config.mcp_auth_token)
+    # Client auth is pluggable (see docs/auth.md); today it is one static bearer token.
+    app = AuthMiddleware(mcp.streamable_http_app(), StaticTokenAuthenticator(config.mcp_auth_token))
     uvicorn.run(app, host=config.host, port=config.port, log_level="info", proxy_headers=False)
 
 
