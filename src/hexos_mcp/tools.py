@@ -40,10 +40,7 @@ def _containers(app: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _images(app: dict[str, Any]) -> list[str]:
-    images = {c.get("image") for c in _containers(app) if c.get("image")}
-    workloads = app.get("active_workloads") or {}
-    images.update(i for i in workloads.get("images") or [] if isinstance(i, str))
-    return sorted(images)
+    return hexos.app_images(app)
 
 
 def _summarize_alert(alert: dict[str, Any]) -> dict[str, Any]:
@@ -96,7 +93,11 @@ def _redact_app_config(config: Any) -> Any:
         if isinstance(parsed, dict):
             config.setdefault("custom_compose_config", parsed)
         else:
-            config["custom_compose_config_string"] = compose_str
+            # Text-only redaction misses secrets in some YAML forms (block scalars,
+            # inline maps), so never return compose we couldn't parse.
+            config["custom_compose_config_string"] = (
+                "[DROPPED: compose YAML could not be parsed, so it can't be redacted safely]"
+            )
     return redact(config)
 
 
@@ -166,7 +167,10 @@ async def system_overview(client: TrueNASCallable) -> dict[str, Any]:
     info = await client.call("system.info") or {}
     pools = await _optional(client, errors, "pool.query")  # VERIFY
     alerts = await _optional(client, errors, "alert.list")
-    apps = await _optional(client, errors, "app.query", [], {"select": ["name", "state"]})
+    apps = await _optional(
+        client, errors, "app.query", [],
+        {"select": ["name", "state", "custom_app", "human_version", "version", "metadata", "active_workloads"]},
+    )
 
     app_states: dict[str, int] = {}
     for a in apps or []:
@@ -176,6 +180,7 @@ async def system_overview(client: TrueNASCallable) -> dict[str, Any]:
         "hostname": info.get("hostname"),
         "truenas_version": info.get("version"),
         "hexos_version": hexos.hexos_version(info),
+        "hexos_app": hexos.hexos_app_summary(apps),
         "uptime_seconds": info.get("uptime_seconds"),
         "model": info.get("model"),
         "cores": info.get("cores"),
@@ -269,7 +274,6 @@ async def storage_health(client: TrueNASCallable) -> dict[str, Any]:
             {
                 "name": d.get("name"),
                 "model": d.get("model"),
-                "serial": d.get("serial"),
                 "size_bytes": d.get("size"),
                 "type": d.get("type"),
                 "pool": d.get("pool"),
@@ -320,15 +324,26 @@ def _shares_by_path(smb: Any, nfs: Any) -> dict[str, list[dict[str, Any]]]:
     return by_path
 
 
-def _dataset_summary(d: dict[str, Any], shares: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def _dataset_summary(
+    d: dict[str, Any], shares: dict[str, list[dict[str, Any]]], smb_known: bool = True
+) -> dict[str, Any]:
     mountpoint = d.get("mountpoint")
-    return {
-        "dataset": d.get("id") or d.get("name"),
+    name = str(d.get("id") or d.get("name"))
+    own_shares = shares.get(mountpoint, []) if mountpoint else []
+    smb_names = [s.get("name") or "" for s in own_shares if s["protocol"] == "smb"] if smb_known else None
+    summary = {
+        "dataset": name,
         "path": mountpoint,
+        # "unknown" if sharing.smb.query failed: a dataset without a known SMB share may still have one.
+        "hexos_folder": hexos.is_hexos_folder(smb_names),
         "used_bytes": _parsed(d.get("used")),
         "available_bytes": _parsed(d.get("available")),
-        "shares": shares.get(mountpoint, []) if mountpoint else [],
+        "shares": own_shares,
     }
+    role = hexos.dataset_role(name)
+    if role:
+        summary["hexos_role"] = role
+    return summary
 
 
 async def _datasets_and_shares(client: TrueNASCallable, errors: dict[str, str]):
@@ -339,15 +354,23 @@ async def _datasets_and_shares(client: TrueNASCallable, errors: dict[str, str]):
         d for d in datasets
         if d.get("type", "FILESYSTEM") == "FILESYSTEM" and not hexos.is_internal_dataset(str(d.get("id") or d.get("name")))
     ]
-    return visible, _shares_by_path(smb, nfs)
+    return visible, _shares_by_path(smb, nfs), smb is not None
 
 
 async def list_folders(client: TrueNASCallable) -> dict[str, Any]:
     errors: dict[str, str] = {}
-    datasets, shares = await _datasets_and_shares(client, errors)
+    datasets, shares, smb_known = await _datasets_and_shares(client, errors)
+    mountpoints = {d.get("mountpoint") for d in datasets}
     result: dict[str, Any] = {
         "mapping": hexos.folder_mapping_status(),
-        "folders": [_dataset_summary(d, shares) for d in datasets],
+        "folders": [_dataset_summary(d, shares, smb_known) for d in datasets],
+        # HexOS shows shares as folders; these point at a directory, not a dataset of their own.
+        "shares_not_on_a_dataset": [
+            {"path": path, **s}
+            for path, path_shares in sorted(shares.items())
+            if path not in mountpoints
+            for s in path_shares
+        ],
     }
     if errors:
         result["partial_errors"] = errors
@@ -359,7 +382,7 @@ async def folder_details(client: TrueNASCallable, folder: str) -> dict[str, Any]
     if not folder:
         raise TrueNASError("Folder name, dataset or path is required")
     errors: dict[str, str] = {}
-    datasets, shares = await _datasets_and_shares(client, errors)
+    datasets, shares, smb_known = await _datasets_and_shares(client, errors)
     matches = [
         d for d in datasets
         if folder in (d.get("id"), d.get("name"), d.get("mountpoint"))
@@ -382,7 +405,7 @@ async def folder_details(client: TrueNASCallable, folder: str) -> dict[str, Any]
     snapshots = await _optional(client, errors, "pool.dataset.snapshot_count", d.get("id") or d.get("name"))
     result: dict[str, Any] = {
         "mapping": hexos.folder_mapping_status(),
-        **_dataset_summary(d, shares),
+        **_dataset_summary(d, shares, smb_known),
         "properties": props,
         "snapshot_count": snapshots,
         "children": [c.get("id") or c.get("name") for c in d.get("children") or []],

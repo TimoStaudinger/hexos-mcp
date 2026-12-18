@@ -60,10 +60,27 @@ APPS = [
         "custom_app": False,
         "human_version": "10.10.3_1.2.3",
         "upgrade_available": True,
-        "metadata": {"train": "community"},
+        "metadata": {"name": "jellyfin", "train": "community", "version": "1.2.3"},
         "portals": {"Web UI": "http://0.0.0.0:30013/"},
         "active_workloads": {"containers": 0, "container_details": []},
         "config": {"run_as": {"user": 568}, "jellyfin": {"api_key": "s3cr3t-value", "published_server_url": ""}},
+    },
+    {
+        # The HexOS agent, shaped after truenas/apps ix-dev/community/hexos.
+        "name": "hexos",
+        "id": "hexos",
+        "state": "RUNNING",
+        "custom_app": False,
+        "human_version": "latest_1.0.1",
+        "version": "1.0.1",
+        "upgrade_available": False,
+        "metadata": {"name": "hexos", "train": "community", "version": "1.0.1", "title": "HexOS"},
+        "portals": {"HexOS": "http://0.0.0.0:43706/"},
+        "active_workloads": {
+            "containers": 1,
+            "container_details": [{"service_name": "hexos", "image": "eshtek/hexos:latest", "state": "running"}],
+        },
+        "config": {"HEXOS_INSTALL": "catalog"},
     },
 ]
 
@@ -105,6 +122,8 @@ DATASETS = [
           "used": {"parsed": 5}, "available": {"parsed": 20}, "compression": {"parsed": "LZ4"}, "children": []},
          {"id": "tank/ix-apps", "name": "tank/ix-apps", "type": "FILESYSTEM", "mountpoint": "/mnt/.ix-apps",
           "used": {"parsed": 1}, "available": {"parsed": 20}, "children": []},
+         {"id": "tank/hexos-backups", "name": "tank/hexos-backups", "type": "FILESYSTEM",
+          "mountpoint": "/mnt/tank/hexos-backups", "used": {"parsed": 2}, "available": {"parsed": 20}, "children": []},
      ]},
     {"id": "tank/Media", "name": "tank/Media", "type": "FILESYSTEM", "mountpoint": "/mnt/tank/Media",
      "used": {"parsed": 5}, "available": {"parsed": 20}, "children": []},
@@ -122,7 +141,10 @@ RESPONSES: dict[str, Any] = {
     "disk.query": [{"name": "sda", "model": "WDC", "serial": "S1", "size": 2_000_000_000_000, "type": "HDD", "pool": "tank"}],
     "pool.scrub.query": [{"pool_name": "tank", "enabled": True, "threshold": 35, "schedule": {"dow": "7"}}],
     "pool.dataset.query": DATASETS,
-    "sharing.smb.query": [{"path": "/mnt/tank/Media", "name": "Media", "enabled": True, "ro": False}],
+    "sharing.smb.query": [
+        {"path": "/mnt/tank/Media", "name": "Media", "enabled": True, "ro": False},
+        {"path": "/mnt/tank/Media/Kids", "name": "Kids", "enabled": True, "ro": True},
+    ],
     "sharing.nfs.query": [],
     "pool.dataset.snapshot_count": 12,
 }
