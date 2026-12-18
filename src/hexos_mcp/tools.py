@@ -93,7 +93,11 @@ def _redact_app_config(config: Any) -> Any:
         if isinstance(parsed, dict):
             config.setdefault("custom_compose_config", parsed)
         else:
-            config["custom_compose_config_string"] = compose_str
+            # Text-only redaction misses secrets in some YAML forms (block scalars,
+            # inline maps), so never return compose we couldn't parse.
+            config["custom_compose_config_string"] = (
+                "[DROPPED: compose YAML could not be parsed, so it can't be redacted safely]"
+            )
     return redact(config)
 
 

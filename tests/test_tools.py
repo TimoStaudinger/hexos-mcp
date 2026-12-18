@@ -138,3 +138,20 @@ class Folders(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out["hexos_folder"])
         with self.assertRaises(TrueNASError):
             await tools.folder_details(FakeTrueNAS(), "Nope")
+
+
+class UnparseableCompose(unittest.IsolatedAsyncioTestCase):
+    async def test_unparseable_compose_is_dropped_not_returned(self):
+        bad = "services:\n  app:\n    environment:\n      DB_PASSWORD: |\n        s3cr3t-block\n   bad: [unclosed\n"
+
+        class BadCompose(FakeTrueNAS):
+            async def call(self, method, *params):
+                result = await super().call(method, *params)
+                if method == "app.query":
+                    for a in result:
+                        a["config"] = {"custom_compose_config_string": bad}
+                return result
+
+        out = await tools.app_details(BadCompose(), "otel-collector")
+        self.assertNotIn("s3cr3t-block", json.dumps(out))
+        self.assertIn("DROPPED", out["config"]["custom_compose_config_string"])
