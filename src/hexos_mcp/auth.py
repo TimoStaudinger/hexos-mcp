@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Iterable, Protocol, Sequence
 
@@ -24,6 +25,17 @@ HEALTH_PATH = "/healthz"
 DEFAULT_CHALLENGE = b'Bearer realm="hexos-mcp"'
 # Where the authenticated principal is stored in the ASGI scope for downstream code.
 PRINCIPAL_SCOPE_KEY = "hexos_mcp.principal"
+
+log = logging.getLogger(__name__)
+
+
+def _log_authenticator_failure(authenticator: object, exc: BaseException) -> None:
+    # Only class names: never headers, credentials or exception messages, which may echo them.
+    log.warning(
+        "Authenticator %s raised %s; treating it as not accepting the request",
+        type(authenticator).__name__,
+        type(exc).__name__,
+    )
 
 
 @dataclass(frozen=True)
@@ -93,6 +105,8 @@ class AnyOfAuthenticator:
     """Accept a request if any of several authenticators accepts it, tried in order.
 
     Meant for running a second mechanism next to the static token during a migration.
+    An authenticator that raises counts as not accepting; the next one is still tried,
+    so a broken verifier cannot lock out a valid static token.
     """
 
     def __init__(self, authenticators: Sequence[Authenticator]):
@@ -103,7 +117,11 @@ class AnyOfAuthenticator:
     async def authenticate(self, headers: Headers) -> Principal | None:
         headers = list(headers)  # may be iterated more than once
         for authenticator in self._authenticators:
-            principal = await authenticator.authenticate(headers)
+            try:
+                principal = await authenticator.authenticate(headers)
+            except Exception as exc:
+                _log_authenticator_failure(authenticator, exc)
+                continue
             if principal is not None:
                 return principal
         return None
@@ -134,7 +152,8 @@ class AuthMiddleware:
             return
         try:
             principal = await self.authenticator.authenticate(scope.get("headers") or [])
-        except Exception:  # a broken authenticator must fail closed, not open
+        except Exception as exc:  # a broken authenticator must fail closed, not open
+            _log_authenticator_failure(self.authenticator, exc)
             principal = None
         if principal is None:
             await _respond(send, 401, {"error": "unauthorized"}, [(b"www-authenticate", self._challenge)])

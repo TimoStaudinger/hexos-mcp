@@ -150,3 +150,29 @@ class PluggableAuthenticatorTests(unittest.TestCase):
     def test_authenticator_exception_fails_closed(self):
         mw = lambda app: AuthMiddleware(app, BrokenAuthenticator())
         self.assertEqual(run(headers=bearer(TOKEN), middleware=mw)[:2], (401, []))
+
+
+class AuthenticatorFailureTests(unittest.TestCase):
+    def test_any_of_skips_broken_authenticator(self):
+        # A broken verifier listed first must not lock out a valid static token.
+        combined = AnyOfAuthenticator([BrokenAuthenticator(), StaticTokenAuthenticator(TOKEN)])
+        mw = lambda app: AuthMiddleware(app, combined)
+        with self.assertLogs("hexos_mcp.auth", level="WARNING"):
+            status, _, _, scopes = run(headers=bearer(TOKEN), middleware=mw)
+        self.assertEqual(status, 200)
+        self.assertEqual(scopes[0][PRINCIPAL_SCOPE_KEY].subject, "static-token")
+        with self.assertLogs("hexos_mcp.auth", level="WARNING"):
+            self.assertEqual(run(headers=bearer("wrong"), middleware=mw)[:2], (401, []))
+
+    def test_failure_is_logged_without_secrets(self):
+        class LeakyAuthenticator:
+            async def authenticate(self, headers):
+                raise RuntimeError(f"bad token {TOKEN}")
+
+        mw = lambda app: AuthMiddleware(app, LeakyAuthenticator())
+        with self.assertLogs("hexos_mcp.auth", level="WARNING") as logs:
+            self.assertEqual(run(headers=bearer(TOKEN), middleware=mw)[:2], (401, []))
+        output = "\n".join(logs.output)
+        self.assertIn("LeakyAuthenticator", output)
+        self.assertIn("RuntimeError", output)
+        self.assertNotIn(TOKEN, output)

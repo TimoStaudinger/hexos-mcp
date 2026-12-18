@@ -108,7 +108,7 @@ Each option is rated for a home user on setup effort, security, what it enables,
 
 - **Effort:** none.
 - **Security:**
-  - The token has 128+ bits of entropy and is compared in constant time, so brute force is not a realistic attack.
+  - The server only enforces a minimum length (32 characters), not randomness. Generated with `openssl rand -hex 32` (256 bits) and compared in constant time, the token can't realistically be brute-forced. A predictable token, such as a word or a repeated character, passes the length check but offers no such protection. That matters most if the server is exposed publicly (option C).
   - The risks are a token leaking (shell history, client config) and the lack of identity and expiry. Rotation is manual: change the file, restart the app, update the clients.
   - Plain HTTP on the LAN means anyone who can sniff LAN traffic can read the token. Accepted for a home LAN.
 - **Enables:** Claude Code [S9]. claude.ai only if the server is also public (see option C).
@@ -154,7 +154,7 @@ Each option is rated for a home user on setup effort, security, what it enables,
   - Configuration: Access app, Access policy, enable Managed OAuth.
   - One new authenticator in hexos-mcp to validate the Access JWT (signature against the team's JWKS, the `aud` tag, expiry). This adds a JWT dependency.
 - **Security:** strong for a home user.
-  - Real per-person identity and MFA through the identity provider.
+  - Real per-person identity. MFA only if the chosen identity provider enforces it: one-time PIN alone is not MFA, and GitHub or Google sign-in is only as strong as that account's own MFA settings.
   - The policy is enforced at Cloudflare's edge, before traffic reaches the box.
   - Revoke access with one click.
   - TLS is terminated at Cloudflare. Cloudflare therefore sees the traffic, which is a privacy trade-off.
