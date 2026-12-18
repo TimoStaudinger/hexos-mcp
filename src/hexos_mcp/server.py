@@ -31,9 +31,9 @@ def build_server(client: TrueNASCallable, host: str = "0.0.0.0", port: int = 876
     async def list_apps() -> dict[str, Any]:
         """List installed apps with state (RUNNING/STOPPED/CRASHED/...), version, container images, update
         availability and web portals. hexos_managed: "hexos_itself" for the app that is HexOS (never change it
-        in TrueNAS), "no" for custom Compose/YAML apps (HexOS doesn't create those), "unknown" for catalog
-        apps - HexOS installs its curated apps as normal TrueNAS catalog apps, so they can't be told apart
-        yet. Changes to HexOS catalog apps belong in the HexOS dashboard."""
+        in TrueNAS), "unknown" for all others - HexOS installs its curated apps as normal TrueNAS catalog apps,
+        so they can't be told apart yet, and TrueNAS can convert a catalog app into a custom Compose/YAML app.
+        Changes to HexOS catalog apps belong in the HexOS dashboard."""
         return await tools.list_apps(client)
 
     @mcp.tool(annotations=READ_ONLY)
@@ -54,8 +54,9 @@ def build_server(client: TrueNASCallable, host: str = "0.0.0.0", port: int = 876
     @mcp.tool(annotations=READ_ONLY)
     async def list_folders() -> dict[str, Any]:
         """List datasets (internal ones hidden) with size and SMB/NFS shares. hexos_folder=true marks datasets
-        that HexOS shows as folders: HexOS treats a dataset as a folder when it has an SMB share. Which name HexOS
-        displays is not verified yet. HexOS folders should be created/changed in the HexOS dashboard."""
+        that HexOS shows as folders: HexOS treats a dataset as a folder when it has an SMB share ("unknown" if the
+        SMB shares couldn't be read). Which name HexOS displays is not verified yet. HexOS folders should be
+        created/changed in the HexOS dashboard."""
         return await tools.list_folders(client)
 
     @mcp.tool(annotations=READ_ONLY)

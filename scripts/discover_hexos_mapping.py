@@ -15,10 +15,16 @@ MCP_AUTH_TOKEN is not needed. Usage:
 
     PYTHONPATH=src python3 scripts/discover_hexos_mapping.py [-o hexos-discovery.json]
 
-Everything written passes through hexos-mcp's redact(). On top of that the
-script replaces IP and MAC addresses, e-mail addresses, the box's hostname,
-serial numbers, host IDs and GUIDs, and personal user names. It is best effort:
-read the file before you share it.
+Everything written passes through hexos-mcp's redact(), after embedded Compose
+YAML is parsed (a Compose string that doesn't parse is dropped). On top of that
+the script replaces IP and MAC addresses, e-mail addresses, the box's hostname,
+serial numbers, host IDs and GUIDs, and personal user names. The file is
+created readable by you only (0600). It is best effort: read the file before
+you share it.
+
+If the connection or the login fails, the script stops instead of trying the
+remaining queries, because TrueNAS locks an account out after repeated failed
+logins.
 """
 
 from __future__ import annotations
@@ -33,6 +39,8 @@ import sys
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+import yaml
+
 try:
     from hexos_mcp.redact import redact
 except ImportError:  # running from a checkout without installing
@@ -41,9 +49,9 @@ except ImportError:  # running from a checkout without installing
 
 from hexos_mcp import __version__
 from hexos_mcp.config import Config, ConfigError, _secret, build_truenas_url, normalize_fingerprint
-from hexos_mcp.truenas import TrueNASCallable, TrueNASError
+from hexos_mcp.truenas import TrueNASCallable, TrueNASConnectionError, TrueNASError
 
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 
 # --------------------------------------------------------------------------- what to collect
 #
@@ -88,14 +96,28 @@ QUERIES: Q = [
     ("api_key.query", "api_key.query", [()]),
 ]
 
-# Fields dropped from user/group/api-key records: personal, or credential-adjacent.
+# Fields dropped from user/group/api-key records: personal, or credential-adjacent. Only in the
+# results of DROP_KEYS_IN: elsewhere "key" (app labels) or "home" (config sections) are wanted.
 DROP_KEYS = {"full_name", "email", "sshpubkey", "unixhash", "smbhash", "nt_name", "sid", "keyhash", "key", "home"}
+DROP_KEYS_IN = ("user.query", "group.query", "api_key.query")
+
+# Hostnames are learned (and then replaced everywhere) only from these results. An app's own
+# "hostname: pihole" would otherwise wipe "pihole" from app names, images and paths.
+HOSTNAME_SOURCES = ("system.",)
+
+# Fields holding a user name. Personal user names are aliased only here, not wherever the same
+# string occurs: a user called "media" must not rename the app or share called "media".
+USER_KEYS = re.compile(r"^(username|user|users|owner|uname)$", re.I)
+
+COMPOSE_STRING_KEY = "custom_compose_config_string"
+DROPPED_COMPOSE = "[DROPPED: not parseable as Compose YAML, so it can't be redacted safely]"
 
 # Values under these keys are replaced, and the same strings are scrubbed everywhere else.
 IDENTIFIER_KEYS = re.compile(r"(serial|^hostid$|^host_id$|uuid|guid|^lunid$|serial_lunid|^wwn$|system_serial)", re.I)
 HOSTNAME_KEYS = re.compile(r"^(hostname|hostname_local|hostname_virtual|hostname_b|domain|domains|fqdn|netbiosname"
                            r"|netbiosname_local|netbiosalias|workgroup|server_name|servername)$", re.I)
 # Strings under these keys are version-like ("25.04.2.6") and must not be mistaken for IPv4.
+# An IPv4 address used as a registry host ("192.0.2.30:5000/team/app:1.2.3") is still replaced.
 VERSION_KEYS = re.compile(r"(version|tag|train|release|image)", re.I)
 
 # Hostnames/domains too generic to identify anyone. Replacing them everywhere would also wipe out
@@ -106,6 +128,7 @@ GENERIC_NAMES = {"truenas", "hexos", "nas", "localhost", "local", "lan", "home",
 SERVICE_USERS = {"apps", "netdata", "docker", "nobody", "root", "admin", "truenas_admin", "www-data"}
 
 _IPV4 = re.compile(r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])")
+_IPV4_REGISTRY = re.compile(_IPV4.pattern + r"(?=[:/])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
 _MAC = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![\w:])")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
@@ -131,21 +154,25 @@ class Sanitizer:
         if len(value) >= 4 and value.lower() not in GENERIC_NAMES:
             self.literals.setdefault(value, "[HOSTNAME]")
 
-    def learn(self, obj: Any) -> None:
+    def learn(self, obj: Any, hostnames: bool = True) -> None:
+        """Learn serials/IDs from anywhere; hostnames only if ``hostnames`` (see HOSTNAME_SOURCES)."""
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if isinstance(v, str) and IDENTIFIER_KEYS.search(str(k)) and len(v) >= 6:
-                    self.literals.setdefault(v, "[SERIAL]")
-                elif isinstance(v, str) and HOSTNAME_KEYS.match(str(k)):
+                if IDENTIFIER_KEYS.search(str(k)):
+                    # Also property objects such as guid: {"parsed": ..., "value": ...}
+                    for leaf in _leaves(v):
+                        if isinstance(leaf, str) and len(leaf) >= 6:
+                            self.literals.setdefault(leaf, "[SERIAL]")
+                elif hostnames and isinstance(v, str) and HOSTNAME_KEYS.match(str(k)):
                     self._learn_hostname(v)
-                elif isinstance(v, list) and HOSTNAME_KEYS.match(str(k)):
+                elif hostnames and isinstance(v, list) and HOSTNAME_KEYS.match(str(k)):
                     for item in v:
                         if isinstance(item, str):
                             self._learn_hostname(item)
-                self.learn(v)
+                self.learn(v, hostnames)
         elif isinstance(obj, list):
             for v in obj:
-                self.learn(v)
+                self.learn(v, hostnames)
 
     def learn_users(self, users: Any) -> None:
         for u in users if isinstance(users, list) else []:
@@ -159,16 +186,17 @@ class Sanitizer:
 
     # -- pass 2: rewrite
     def scrub_string(self, s: str, key: str = "") -> str:
-        # Personal user names: exact matches only, so a user called "media" doesn't rewrite paths.
-        if s in self.user_aliases:
+        # Personal user names: exact matches in user-name fields only, so a user called "media"
+        # doesn't rewrite paths, or the app and share called "media".
+        if USER_KEYS.match(key) and s in self.user_aliases:
             return self.user_aliases[s]
         for literal in sorted(self.literals, key=len, reverse=True):
             if literal in s:
                 s = s.replace(literal, self.literals[literal])
         s = _EMAIL.sub("[EMAIL]", s)
         s = _MAC.sub("[MAC]", s)
-        if not VERSION_KEYS.search(key):
-            s = _IPV4.sub(lambda m: m.group(0) if m.group(0) in KEEP_IPS else "[IP]", s)
+        ipv4 = _IPV4_REGISTRY if VERSION_KEYS.search(key) else _IPV4
+        s = ipv4.sub(lambda m: m.group(0) if m.group(0) in KEEP_IPS else "[IP]", s)
         s = _IPV6.sub(lambda m: "[IP]" if _looks_like_ipv6(m.group(0)) else m.group(0), s)
         return s
 
@@ -177,20 +205,76 @@ class Sanitizer:
             out = {}
             for k, v in obj.items():
                 ks = str(k)
-                if ks in DROP_KEYS:
-                    continue
                 if IDENTIFIER_KEYS.search(ks) and isinstance(v, (str, int)) and v not in ("", None):
                     out[k] = "[SERIAL]"
+                elif IDENTIFIER_KEYS.search(ks) and isinstance(v, (dict, list)):
+                    out[k] = _mask(v, "[SERIAL]")
                 elif HOSTNAME_KEYS.match(ks) and v not in ("", None, [], {}):
                     out[k] = "[HOSTNAME]"
                 else:
-                    out[self.scrub_string(ks) if isinstance(k, str) else k] = self.scrub(v, ks)
+                    # A call's "result" keeps the call's label as context, so system.version's
+                    # "TrueNAS-SCALE-25.04.2.6" isn't mistaken for an IP address.
+                    child_key = key if ks == "result" and key else ks
+                    out[self.scrub_string(ks) if isinstance(k, str) else k] = self.scrub(v, child_key)
             return out
         if isinstance(obj, list):
             return [self.scrub(v, key) for v in obj]
         if isinstance(obj, str):
             return self.scrub_string(obj, key)
         return obj
+
+
+def _leaves(obj: Any) -> list[Any]:
+    if isinstance(obj, dict):
+        return [x for v in obj.values() for x in _leaves(v)]
+    if isinstance(obj, list):
+        return [x for v in obj for x in _leaves(v)]
+    return [obj]
+
+
+def _mask(obj: Any, replacement: str) -> Any:
+    """Keep the shape, replace every non-empty string/number leaf."""
+    if isinstance(obj, dict):
+        return {k: _mask(v, replacement) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_mask(v, replacement) for v in obj]
+    if isinstance(obj, bool) or obj in ("", None):
+        return obj
+    return replacement if isinstance(obj, (str, int, float)) else obj
+
+
+def _drop_keys(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: _drop_keys(v) for k, v in obj.items() if str(k) not in DROP_KEYS}
+    if isinstance(obj, list):
+        return [_drop_keys(v) for v in obj]
+    return obj
+
+
+def _structure_compose(obj: Any) -> Any:
+    """Turn embedded Compose YAML strings into data, so redact() sees keys instead of text.
+
+    Text-level redaction misses valid YAML such as block scalars ("password: |" with the value on
+    the next line). A string that doesn't parse to a mapping is dropped, not kept.
+    """
+    if isinstance(obj, list):
+        return [_structure_compose(v) for v in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out = {k: _structure_compose(v) for k, v in obj.items() if k != COMPOSE_STRING_KEY}
+    compose = obj.get(COMPOSE_STRING_KEY)
+    if isinstance(compose, str) and compose.strip():
+        try:
+            parsed = yaml.safe_load(compose)
+        except yaml.YAMLError:
+            parsed = None
+        if isinstance(parsed, dict):
+            out.setdefault("custom_compose_config", parsed)
+        else:
+            out[COMPOSE_STRING_KEY] = DROPPED_COMPOSE
+    elif COMPOSE_STRING_KEY in obj:
+        out[COMPOSE_STRING_KEY] = compose
+    return out
 
 
 # --------------------------------------------------------------------------- collection
@@ -201,6 +285,8 @@ async def _call_variants(client: TrueNASCallable, method: str, variants: list[tu
     for params in variants:
         try:
             return {"params": list(params), "result": await client.call(method, *params)}
+        except TrueNASConnectionError:
+            raise  # lost the connection or the login: stop, don't log in again for every query
         except TrueNASError as e:
             errors.append({"params": list(params), "error": str(e)})
     return {"errors": errors}
@@ -208,7 +294,8 @@ async def _call_variants(client: TrueNASCallable, method: str, variants: list[tu
 
 async def collect(client: TrueNASCallable, queries: Q = QUERIES) -> dict[str, Any]:
     # Fail fast: if connecting or logging in fails, stop here. Each later call would try to log in
-    # again, and TrueNAS locks out an account after 20 failed logins a minute.
+    # again, and TrueNAS locks out an account after 20 failed logins a minute. The same holds for a
+    # reconnect that fails later on: _call_variants re-raises TrueNASConnectionError.
     await client.call("system.info")
     raw: dict[str, Any] = {}
     for label, method, variants in queries:
@@ -223,6 +310,7 @@ def _walk(obj: Any, path: str, visit: Callable[[str, Any, Any], None]) -> None:
             _walk(v, f"{path}.{k}", visit)
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
+            visit(f"{path}[{i}]", i, v)
             _walk(v, f"{path}[{i}]", visit)
 
 
@@ -278,6 +366,7 @@ def summarize(raw: dict[str, Any]) -> dict[str, Any]:
                 "custom_app": a.get("custom_app"),
                 "migrated": a.get("migrated"),
                 "metadata": {k: (a.get("metadata") or {}).get(k) for k in ("name", "train", "version", "title")},
+                "version": a.get("version"),
                 "human_version": a.get("human_version"),
                 "images": sorted({c.get("image") for c in ((a.get("active_workloads") or {}).get("container_details") or [])
                                   if isinstance(c, dict) and c.get("image")}),
@@ -315,12 +404,14 @@ def summarize(raw: dict[str, Any]) -> dict[str, Any]:
 def sanitize(raw: dict[str, Any]) -> dict[str, Any]:
     """redact() first, then strip identifiers. Applied to everything written."""
     # Per call: the labels themselves (e.g. "api_key.query") would trip redact()'s secret-key check.
-    redacted = {label: redact(entry) for label, entry in raw.items()}
+    redacted = {label: redact(_structure_compose(entry)) for label, entry in raw.items()}
+    redacted = {label: _drop_keys(entry) if label in DROP_KEYS_IN else entry for label, entry in redacted.items()}
     s = Sanitizer()
-    s.learn(redacted)
+    for label, entry in redacted.items():
+        s.learn(entry, hostnames=label.startswith(HOSTNAME_SOURCES))
     s.learn_users(_result(redacted, "user.query"))
     s.learn_users(_result(redacted, "api_key.query"))
-    return s.scrub(redacted)
+    return {label: s.scrub(entry, label) for label, entry in redacted.items()}
 
 
 def build_report(raw: dict[str, Any]) -> dict[str, Any]:
@@ -379,8 +470,16 @@ async def run(output: Path, client_factory: Callable[[Config], Any] | None = Non
         if close:
             await close()
     report = build_report(raw)
-    output.write_text(json.dumps(report, indent=2, sort_keys=False, default=str) + "\n")
+    write_private(output, json.dumps(report, indent=2, sort_keys=False, default=str) + "\n")
     return report
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write a file only its owner can read (0600), also when it already exists."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.fchmod(fd, 0o600)  # an existing file keeps its old mode otherwise
+        f.write(text)
 
 
 def main(argv: list[str] | None = None) -> int:

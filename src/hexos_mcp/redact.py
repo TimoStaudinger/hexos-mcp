@@ -1,7 +1,9 @@
 """Server-side, best-effort redaction of secrets before data reaches the model.
 
 Three layers:
-1. Structured: any mapping key that looks secret has its value replaced.
+1. Structured: any mapping key that looks secret has its value replaced. So does
+   the value of a ``{name, value}`` record (TrueNAS/iX app ``envs``,
+   ``additional_envs``, ``environment`` lists, labels) whose name looks secret.
 2. Compose-style env entries (``KEY=value`` strings, ``KEY: value`` lines) with
    secret-looking keys.
 3. Value patterns: auth headers, credentials in URLs, well-known token formats.
@@ -19,7 +21,9 @@ REDACTED = "[REDACTED]"
 _SECRET_KEY_RE = re.compile(
     r"(pass(word|wd|phrase)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key"
     r"|client[_-]?secret|credential|auth(orization)?|cookie|session[_-]?key|signing[_-]?key"
-    r"|encryption[_-]?key|license[_-]?key|dsn|connection[_-]?string|webhook|salt|bearer)",
+    r"|encryption[_-]?key|license[_-]?key|dsn|connection[_-]?string|webhook|salt|bearer"
+    # Claim tokens, e.g. PLEX_CLAIM (a short-lived token that links a server to an account).
+    r"|claim)",
     re.IGNORECASE,
 )
 
@@ -59,6 +63,23 @@ def is_secret_key(key: str) -> bool:
     return bool(_SECRET_KEY_RE.search(k))
 
 
+# A record like {"name": "DB_PASSWORD", "value": "..."}: the field naming the entry, and the fields
+# holding its value. TrueNAS/iX app env vars and labels are stored this way.
+_RECORD_NAME_FIELDS = ("name", "key", "variable", "env", "envvar")
+_RECORD_VALUE_FIELDS = {"value", "values", "default", "rawvalue"}
+
+
+def _secret_record(d: dict[Any, Any]) -> bool:
+    return any(isinstance(d.get(f), str) and is_secret_key(d[f]) for f in _RECORD_NAME_FIELDS)
+
+
+def _hide(v: Any) -> Any:
+    """Hide a secret's value: scalars become REDACTED, containers keep their shape."""
+    if v in (None, "", [], {}, False, True):
+        return v
+    return redact_all(v) if isinstance(v, (dict, list)) else REDACTED
+
+
 def redact_string(value: str) -> str:
     def _kv(m: re.Match[str]) -> str:
         if is_secret_key(m.group("key")) and m.group("value").strip() not in ("", REDACTED):
@@ -75,10 +96,11 @@ def redact(obj: Any) -> Any:
     """Return a redacted deep copy of ``obj`` (dicts, lists, strings, scalars)."""
     if isinstance(obj, dict):
         result = {}
+        secret_record = _secret_record(obj)
         for k, v in obj.items():
-            if isinstance(k, str) and is_secret_key(k) and v not in (None, "", [], {}, False, True):
+            if isinstance(k, str) and (is_secret_key(k) or (secret_record and k in _RECORD_VALUE_FIELDS)):
                 # Keep structure visible for nested objects, hide scalar values.
-                result[k] = redact_all(v) if isinstance(v, (dict, list)) else REDACTED
+                result[k] = _hide(v)
             else:
                 result[k] = redact(v)
         return result

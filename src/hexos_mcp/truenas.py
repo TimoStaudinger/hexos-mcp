@@ -31,6 +31,14 @@ class TrueNASError(RuntimeError):
     """An error talking to TrueNAS. Messages are safe to show to the model."""
 
 
+class TrueNASConnectionError(TrueNASError):
+    """Connecting or logging in failed, or the connection dropped and couldn't be re-established.
+
+    Unlike a failed method call, retrying right away is pointless and may count against TrueNAS's
+    login rate limit.
+    """
+
+
 class TrueNASCallable(Protocol):
     async def call(self, method: str, *params: Any) -> Any: ...
 
@@ -79,19 +87,19 @@ class TrueNASClient:
                 timeout=cfg.timeout + 5,
             )
         except ssl.SSLCertVerificationError as e:
-            raise TrueNASError(
+            raise TrueNASConnectionError(
                 f"TLS verification failed ({e.verify_message}). TrueNAS uses a self-signed "
                 "certificate by default: set TRUENAS_CERT_FINGERPRINT to pin it, or TRUENAS_CA_FILE."
             ) from None
         except (OSError, asyncio.TimeoutError) as e:
-            raise TrueNASError(f"Cannot connect to TrueNAS at {cfg.truenas_url}: {e}") from None
+            raise TrueNASConnectionError(f"Cannot connect to TrueNAS at {cfg.truenas_url}: {e}") from None
 
         if cfg.cert_fingerprint:
             ssl_obj = ws.transport.get_extra_info("ssl_object")
             der = ssl_obj.getpeercert(binary_form=True) if ssl_obj else None
             if not certificate_matches(der, cfg.cert_fingerprint):
                 await ws.close()
-                raise TrueNASError(
+                raise TrueNASConnectionError(
                     "TrueNAS certificate does not match TRUENAS_CERT_FINGERPRINT - refusing to send credentials"
                 )
 
@@ -105,13 +113,13 @@ class TrueNASClient:
                     "api_key": cfg.truenas_api_key,
                 },
             )
-        except Exception:
+        except Exception as e:
             await self._reset()
-            raise
+            raise TrueNASConnectionError(f"TrueNAS login failed: {e}") from None
         response_type = (result or {}).get("response_type") if isinstance(result, dict) else None
         if response_type != "SUCCESS":
             await self._reset()
-            raise TrueNASError(
+            raise TrueNASConnectionError(
                 f"TrueNAS login failed (response_type={response_type!r}). Check TRUENAS_USERNAME / "
                 "TRUENAS_API_KEY. Note: TrueNAS rate-limits failed logins."
             )
@@ -151,13 +159,13 @@ class TrueNASClient:
                 try:
                     return await self._raw_call(method, *params)
                 except TrueNASError:
-                    raise
+                    raise  # an error reply from TrueNAS; the connection is fine
                 except Exception as e:
                     # Connection dropped (box rebooted, idle timeout...). Retry once
                     # on a fresh connection; all our calls are read-only.
                     await self._reset()
                     if attempt == 2:
-                        raise TrueNASError(f"{method} failed: connection error ({e})") from None
+                        raise TrueNASConnectionError(f"{method} failed: connection error ({e})") from None
                     log.info("TrueNAS connection lost (%s); reconnecting", e)
 
     async def close(self) -> None:

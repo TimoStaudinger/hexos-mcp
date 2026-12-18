@@ -18,7 +18,7 @@ class AppTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(otel["images"], ["otel/opentelemetry-collector-contrib:0.115.0"])
         self.assertTrue(otel["truenas_custom_app"])
         self.assertEqual(otel["truenas_install_kind"], "compose_yaml")
-        self.assertEqual(otel["hexos_managed"], "no")
+        self.assertEqual(otel["hexos_managed"], "unknown")
         jellyfin = apps["jellyfin"]
         self.assertEqual(jellyfin["truenas_install_kind"], "catalog")
         self.assertEqual(jellyfin["truenas_catalog_app"], {"name": "jellyfin", "train": "community", "version": "1.2.3"})
@@ -71,6 +71,7 @@ class SystemAndStorage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["hexos_app"]["installed"], True)
         self.assertEqual(out["hexos_app"]["state"], "RUNNING")
         self.assertEqual(out["hexos_app"]["images"], ["eshtek/hexos:latest"])
+        self.assertEqual(out["hexos_app"]["app_package_version"], "1.0.1")
         self.assertEqual(out["pools"][0]["used_percent"], 25.0)
         self.assertEqual(len(out["active_alerts"]), 2)  # dismissed one dropped
         self.assertEqual(out["apps_by_state"], {"RUNNING": 2, "STOPPED": 1})
@@ -79,6 +80,11 @@ class SystemAndStorage(unittest.IsolatedAsyncioTestCase):
         out = await tools.system_overview(FakeTrueNAS(failing={"alert.list"}))
         self.assertIn("alert.list", out["partial_errors"])
         self.assertEqual(out["active_alerts"], [])
+
+    async def test_overview_app_query_failure_is_unknown(self):
+        out = await tools.system_overview(FakeTrueNAS(failing={"app.query"}))
+        self.assertIn("app.query", out["partial_errors"])
+        self.assertEqual(out["hexos_app"], {"installed": "unknown"})
 
     async def test_storage_health(self):
         out = await tools.storage_health(FakeTrueNAS())
@@ -114,6 +120,15 @@ class Folders(unittest.IsolatedAsyncioTestCase):
         media = next(f for f in out["folders"] if f["dataset"] == "tank/Media")
         self.assertEqual(media["shares"][0]["protocol"], "nfs")
         self.assertFalse(media["hexos_folder"])
+
+    async def test_smb_query_failure_makes_hexos_folder_unknown(self):
+        fake = FakeTrueNAS(failing={"sharing.smb.query"})
+        out = await tools.list_folders(fake)
+        self.assertIn("sharing.smb.query", out["partial_errors"])
+        self.assertEqual({f["hexos_folder"] for f in out["folders"]}, {"unknown"})
+        detail = await tools.folder_details(fake, "Media")
+        self.assertEqual(detail["hexos_folder"], "unknown")
+        self.assertIn("sharing.smb.query", detail["partial_errors"])
 
     async def test_folder_details(self):
         out = await tools.folder_details(FakeTrueNAS(), "Media")

@@ -76,7 +76,7 @@ If neither `TRUENAS_CERT_FINGERPRINT` nor `TRUENAS_CA_FILE` is set, the server u
 
 - **Untested against a real box.** The API method names and response shapes come from the TrueNAS 25.04 API docs, and the unit tests use a mocked client. Calls marked `VERIFY` in `src/hexos_mcp/tools.py` were not confirmed in those docs: `pool.query`, `pool.dataset.query`, `disk.query` and `sharing.smb.query`.
 - **HexOS mapping is partly known.** [docs/mapping.md](docs/mapping.md) lists the findings and their sources. It also explains how to run `scripts/discover_hexos_mapping.py` on your box to fill in the rest. Still open, marked `TODO(hexos-mapping)` in `src/hexos_mcp/hexos.py`:
-  - telling HexOS-installed catalog apps from TrueNAS-installed ones (`hexos_managed` is `"unknown"` for them)
+  - telling HexOS-installed apps from TrueNAS-installed ones (`hexos_managed` is `"unknown"` for every app except HexOS itself)
   - which name HexOS shows for a folder, and how it handles system folders
   - where the HexOS version is exposed
 - **No container logs yet.** TrueNAS exposes logs only as an event subscription (`app.container_log_follow`), which isn't implemented.

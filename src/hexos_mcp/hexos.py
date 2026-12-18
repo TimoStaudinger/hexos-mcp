@@ -89,14 +89,17 @@ def app_management(app: dict[str, Any]) -> dict[str, Any]:
     ``hexos_managed`` is one of:
 
     - ``"hexos_itself"``: the HexOS agent app (sources at HEXOS_APP_NAME).
-    - ``"no"``: a Compose/"Install via YAML" app. HexOS install scripts pass ``app_values``
-      "directly to TrueNAS's app installation API" using the app schemas of the TrueNAS apps
-      repository, and custom scripts go through ix-app, so HexOS never creates Compose-YAML apps:
-      https://github.com/eshtek/hexos-docs/blob/main/features/apps/install-scripts/reference/schema.md
-    - ``"unknown"``: catalog and ix-app apps. HexOS installs its curated apps as plain TrueNAS
-      catalog apps under the catalog app's name (HexOS docs, troubleshooting/apps.md "Custom
-      application name conflicts"), so in public sources they look the same as an app installed
-      from the TrueNAS UI.
+    - ``"unknown"``: everything else, Compose ("Install via YAML") apps included.
+      - Catalog and ix-app apps: HexOS installs its curated apps as plain TrueNAS catalog apps
+        under the catalog app's name (HexOS docs, troubleshooting/apps.md "Custom application name
+        conflicts"), so in public sources they look the same as an app installed from the TrueNAS UI.
+      - Compose apps: HexOS install scripts pass ``app_values`` "directly to TrueNAS's app
+        installation API" using the TrueNAS apps' schemas, and custom scripts go through ix-app, so
+        HexOS does not install apps as Compose YAML:
+        https://github.com/eshtek/hexos-docs/blob/main/features/apps/install-scripts/reference/schema.md
+        But TrueNAS's ``app.convert_to_custom`` turns an installed catalog app (one HexOS installed
+        too) into a Compose app with ``custom_app=True``, so the flag doesn't prove where the app
+        came from.
 
     TODO(hexos-mapping): find a marker that separates HexOS-installed catalog/ix-app apps from
     TrueNAS-UI installs. Check on a real box (scripts/discover_hexos_mapping.py):
@@ -122,10 +125,11 @@ def app_management(app: dict[str, Any]) -> dict[str, Any]:
             "Don't update, edit or remove it in TrueNAS: HexOS installs its own updates."
         )
     elif kind == "compose_yaml":
-        result["hexos_managed"] = "no"
+        result["hexos_managed"] = UNKNOWN
         result["note"] = (
-            "Custom Compose (\"Install via YAML\") app. HexOS does not install apps this way, so this app "
-            "is not from the HexOS catalog; its Compose YAML is the source of truth."
+            "Custom Compose (\"Install via YAML\") app; its Compose YAML is the source of truth. HexOS doesn't "
+            "install apps this way, but TrueNAS can convert an installed catalog app (including one from the "
+            "HexOS catalog) into a custom app, so whether this one came from HexOS is not known."
         )
     else:
         result["hexos_managed"] = UNKNOWN
@@ -138,8 +142,13 @@ def app_management(app: dict[str, Any]) -> dict[str, Any]:
 
 
 def hexos_app_summary(apps: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Whether the HexOS agent app is installed, and its state."""
-    found = [a for a in apps or [] if is_hexos_app(a)]
+    """Whether the HexOS agent app is installed, and its state.
+
+    ``apps`` is None when ``app.query`` failed: then whether it's installed is unknown, not false.
+    """
+    if apps is None:
+        return {"installed": UNKNOWN}
+    found = [a for a in apps if is_hexos_app(a)]
     if not found:
         return {"installed": False}
     a = found[0]
@@ -149,8 +158,9 @@ def hexos_app_summary(apps: list[dict[str, Any]] | None) -> dict[str, Any]:
         "app_name": a.get("name"),
         "state": a.get("state"),
         "truenas_install_kind": truenas_install_kind(a),
-        # The catalog app's package version (e.g. "1.0.1"), not the HexOS release.
-        "app_package_version": a.get("human_version") or a.get("version") or meta.get("version"),
+        # The catalog app's package version (e.g. "1.0.1"), not the HexOS release. TrueNAS's
+        # human_version combines the upstream app version with it ("latest_1.0.1"), so it isn't used.
+        "app_package_version": a.get("version") or meta.get("version"),
         "images": app_images(a),
     }
 
@@ -182,12 +192,14 @@ def is_internal_dataset(name: str) -> bool:
 
 def dataset_role(name: str) -> str | None:
     """A HexOS-specific role of a dataset, if a public source documents one."""
-    if BUDDY_BACKUP_DATASET in name.split("/"):
+    # "<pool>/hexos-backups" and everything below it; not a pool, or a dataset deeper down, of that name.
+    parts = name.split("/")
+    if len(parts) >= 2 and parts[1] == BUDDY_BACKUP_DATASET:
         return "buddy_backup_hosting"
     return None
 
 
-def is_hexos_folder(smb_share_names: list[str]) -> bool:
+def is_hexos_folder(smb_share_names: list[str] | None) -> bool | str:
     """HexOS shows a dataset as a folder if and only if it has an SMB share.
 
     "Your shares appear in HexOS as folders. [...] a dataset that has no SMB share will not show
@@ -197,7 +209,11 @@ def is_hexos_folder(smb_share_names: list[str]) -> bool:
     TODO(hexos-mapping): verify on a real box that the folder name HexOS shows is the SMB share
     name (vs the dataset name), how HexOS treats disabled shares and shares on plain directories,
     and which of its "system folders" (Applications, Virtualization ...) are shared.
+
+    ``smb_share_names`` is None when the SMB shares couldn't be read: then the answer is unknown.
     """
+    if smb_share_names is None:
+        return UNKNOWN
     return bool(smb_share_names)
 
 
@@ -206,7 +222,8 @@ def folder_mapping_status() -> dict[str, str]:
         "status": "partial",
         "detail": (
             "Per HexOS, a folder is a dataset with an SMB share; a dataset without one is not shown as a "
-            "folder. hexos_folder=true marks those. Not yet verified on a real box: which name HexOS shows "
+            "folder. hexos_folder=true marks those; it is \"unknown\" if the SMB shares couldn't be read. "
+            "Not yet verified on a real box: which name HexOS shows "
             "(share or dataset), and how system folders such as Applications or Virtualization appear."
         ),
     }

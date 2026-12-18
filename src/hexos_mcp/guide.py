@@ -14,9 +14,10 @@ the HexOS app catalog and HexOS folders are owned by HexOS and should be changed
 (deck.hexos.com), not in the TrueNAS UI, which can conflict with HexOS.
 - The app named "hexos" is HexOS itself. Never suggest updating, editing or removing it in TrueNAS; it updates \
 itself.
-- Some HexOS concepts are only partly mapped. For most apps, hexos_managed is "unknown": HexOS installs its curated \
-apps as ordinary TrueNAS catalog apps. HexOS folders are datasets with an SMB share (hexos_folder=true). The \
-HexOS version is not exposed. Say so instead of guessing.
+- Some HexOS concepts are only partly mapped. Apart from the hexos app itself, hexos_managed is "unknown": HexOS \
+installs its curated apps as ordinary TrueNAS catalog apps. HexOS folders are datasets with an SMB share \
+(hexos_folder=true). The HexOS version is not exposed. A value of "unknown" can also mean the underlying query \
+failed (see partial_errors). Say so instead of guessing.
 - Secrets in configs are redacted server-side ([REDACTED]). Never ask the user to paste them into the chat.
 - Container logs and file contents inside app volumes are not available through these tools.
 - Call get_hexos_guide for background on a topic before giving non-trivial advice.
@@ -40,12 +41,14 @@ TrueNAS server, so a box may hold pools, shares and apps that were set up in Tru
 Mapping status (sources: docs/mapping.md in the hexos-mcp repo):
 - Apps: HexOS installs curated apps as normal TrueNAS catalog apps, and its "custom" scripts as TrueNAS's generic \
 "iX App". In the API these look the same as apps installed from the TrueNAS UI, so hexos_managed is "unknown" for \
-them. It is "no" for custom Compose ("Install via YAML") apps, which HexOS does not create, and "hexos_itself" for \
-the hexos app.
+them. HexOS doesn't install custom Compose ("Install via YAML") apps, but TrueNAS can convert an installed catalog \
+app into one, so those are "unknown" too. It is "hexos_itself" for the hexos app.
 - Folders: HexOS shows a dataset as a folder when it has an SMB share; a dataset without one is not a folder in \
-HexOS (hexos_folder=false). Which name HexOS displays is not verified yet.
+HexOS (hexos_folder=false). hexos_folder is "unknown" when the SMB shares couldn't be read. Which name HexOS \
+displays is not verified yet.
 - HexOS version: not exposed through the TrueNAS API as far as known; the TrueNAS version is reported instead. \
-system_overview's hexos_app shows whether the hexos app is installed and running.
+system_overview's hexos_app shows whether the hexos app is installed and running ("unknown" if the apps couldn't \
+be read).
 """,
     "apps": """\
 # Apps
@@ -57,7 +60,9 @@ normal catalog apps (truenas_install_kind "catalog", or "ix_app" for HexOS's cus
 can't tell them apart from apps installed in the TrueNAS UI.
 - HexOS app installs may create snapshots named hexos-app-<app>-<id>-<timestamp>; HexOS keeps the newest two.
 - Custom apps ("Install via YAML"): the Compose YAML is the source of truth. app_details returns it with \
-secrets redacted. Changing it currently means editing the app in the HexOS/TrueNAS UI.
+secrets redacted. HexOS doesn't install apps this way, but TrueNAS can convert a catalog app (also one from the \
+HexOS catalog) into a custom app, so a custom app may still have come from HexOS. Changing it currently means\
+ editing the app in the HexOS/TrueNAS UI.
 - App states: RUNNING, DEPLOYING, STOPPED, STOPPING, CRASHED. A CRASHED app usually needs its logs checked in \
 the UI; logs are not available through this server yet.
 - Mounts: host paths under /mnt/<pool>/... are datasets; under .ix-apps are TrueNAS-managed app volumes.

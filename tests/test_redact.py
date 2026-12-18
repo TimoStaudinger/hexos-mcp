@@ -5,7 +5,8 @@ from hexos_mcp.redact import REDACTED, is_secret_key, redact, redact_string
 
 class RedactTests(unittest.TestCase):
     def test_secret_keys(self):
-        for k in ("password", "DB_PASSWORD", "api_key", "apiKey", "DT_API_TOKEN", "client_secret", "Authorization"):
+        for k in ("password", "DB_PASSWORD", "api_key", "apiKey", "DT_API_TOKEN", "client_secret", "Authorization",
+                  "PLEX_CLAIM", "claim_token"):
             self.assertTrue(is_secret_key(k), k)
         for k in ("image", "TZ", "DT_ENDPOINT", "PUID", "volumes", "token_type"):
             self.assertFalse(is_secret_key(k), k)
@@ -22,6 +23,28 @@ class RedactTests(unittest.TestCase):
     def test_nested_secret_object_keeps_shape(self):
         out = redact({"credentials": {"user": "bob", "pass": "x"}})
         self.assertEqual(out, {"credentials": {"user": REDACTED, "pass": REDACTED}})
+
+    def test_name_value_records(self):
+        # TrueNAS/iX app env vars and HexOS install scripts store env vars as {name, value} records.
+        config = {
+            "envs": [{"name": "DB_PASSWORD", "value": "pw1"}, {"name": "TZ", "value": "UTC"}],
+            "additional_envs": [{"name": "PLEX_CLAIM", "value": "claim-abc"}],
+            "environment": [{"key": "API_TOKEN", "value": "tok", "default": "tok0"}],
+            "labels": [{"key": "app.auth.basic", "value": {"user": "u", "hash": "h"}}],
+            "flags": [{"name": "SECRET_ENABLED", "value": True}],
+        }
+        out = redact(config)
+        self.assertEqual(out["envs"], [{"name": "DB_PASSWORD", "value": REDACTED}, {"name": "TZ", "value": "UTC"}])
+        self.assertEqual(out["additional_envs"], [{"name": "PLEX_CLAIM", "value": REDACTED}])
+        self.assertEqual(out["environment"], [{"key": "API_TOKEN", "value": REDACTED, "default": REDACTED}])
+        self.assertEqual(out["labels"], [{"key": "app.auth.basic", "value": {"user": REDACTED, "hash": REDACTED}}])
+        self.assertEqual(out["flags"], [{"name": "SECRET_ENABLED", "value": True}])  # booleans stay visible
+        for secret in ("pw1", "claim-abc", "tok", "tok0"):
+            self.assertNotIn(secret, str(out))
+
+    def test_record_with_innocent_name_kept(self):
+        rec = {"name": "PUID", "value": "568", "description": "user id"}
+        self.assertEqual(redact(rec), rec)
 
     def test_env_list_entries(self):
         out = redact(["API_KEY=abc123", "TZ=UTC", "MY_SECRET=x y z"])
