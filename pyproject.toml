@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hexos-mcp"
+version = "0.1.0"
+description = "Unofficial MCP server for HexOS (TrueNAS SCALE under the hood). Not affiliated with HexOS."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.12,<2",
+  "websockets>=13",
+  "pyyaml>=6",
+  "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+hexos-mcp = "hexos_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hexos_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

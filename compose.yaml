@@ -1,0 +1,26 @@
+# Sample for HexOS "Install via YAML". Replace every <placeholder>.
+# Never commit real tokens, keys or IPs.
+services:
+  hexos-mcp:
+    image: ghcr.io/timostaudinger/hexos-mcp:latest   # pin a version tag in production
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      # The box itself, as reachable from inside the container (usually its LAN IP).
+      TRUENAS_HOST: <truenas-host-or-ip>
+      # A dedicated user with a read-only role (e.g. READONLY_ADMIN) and an API key for it.
+      TRUENAS_USERNAME: <read-only-username>
+      TRUENAS_API_KEY_FILE: /run/secrets/truenas_api_key
+      # SHA-256 fingerprint of the box's (self-signed) certificate. See README.
+      TRUENAS_CERT_FINGERPRINT: <sha256-fingerprint>
+      # Clients must send "Authorization: Bearer <token>". Generate with: openssl rand -hex 32
+      MCP_AUTH_TOKEN_FILE: /run/secrets/mcp_auth_token
+    volumes:
+      # A folder containing two files: truenas_api_key and mcp_auth_token (readable by uid 10001).
+      - <host-path-to-secrets-folder>:/run/secrets:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
