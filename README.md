@@ -59,7 +59,7 @@ If neither `TRUENAS_CERT_FINGERPRINT` nor `TRUENAS_CA_FILE` is set, the server u
 ## Security
 
 - **Read-only.** Every tool is read-only and annotated `readOnlyHint`. Use a read-only TrueNAS user as well, so the TrueNAS side enforces it too.
-- **Authentication is always on.** The server refuses to start without `MCP_AUTH_TOKEN`. Every request except `GET /healthz` needs the bearer token, and the token is compared in constant time.
+- **Authentication is always on.** The server refuses to start without `MCP_AUTH_TOKEN`. Every request except `GET /healthz` needs the bearer token, and the token is compared in constant time. OAuth and HexOS-account login are not supported; see [docs/auth.md](docs/auth.md) for why and for the options.
 - **TLS to TrueNAS is never skipped.** You either pin the certificate's SHA-256 fingerprint or verify it against a CA. With pinning, the certificate is checked before the API key is sent. Plain `ws://` is refused, because API-key login sends the raw key.
 - **Secrets are redacted server-side** before anything reaches the model:
   - values under secret-looking keys (`password`, `token`, `api_key`, `secret`, …)
