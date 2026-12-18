@@ -72,3 +72,28 @@ class RedactTests(unittest.TestCase):
         for s in ("http://0.0.0.0:30013/", "otel/opentelemetry-collector-contrib:0.115.0",
                   "image@sha256:" + "a" * 64, "/mnt/tank/apps/otel:/etc/otelcol-contrib:ro"):
             self.assertEqual(redact_string(s), s)
+
+
+class SecretWordTests(unittest.TestCase):
+    def test_key_like_names_are_secret(self):
+        for k in ("APP_KEY", "NETBIRD_SETUP_KEY", "MASTER_KEY", "HMAC_KEY", "SETUP_KEY", "WG_PSK",
+                  "JWT_SECRET", "jwt", "hexos-key", "KEY_FILE", "signing.key", "ssh_keys"):
+            self.assertTrue(is_secret_key(k), k)
+
+    def test_key_inside_words_or_bare_is_not(self):
+        for k in ("KEYCLOAK_URL", "keyboard_layout", "monkey", "key", "keys", "turnkey", "keyformat"):
+            self.assertFalse(is_secret_key(k), k)
+
+    def test_env_values_redacted(self):
+        out = redact({"environment": {"NETBIRD_SETUP_KEY": "A1B2C3D4-E5F6", "TZ": "UTC"},
+                      "env": ["APP_KEY=base64:abcdef", "TZ=UTC"],
+                      "envs": [{"name": "WG_PSK", "value": "psk-value"}]})
+        self.assertEqual(out["environment"]["NETBIRD_SETUP_KEY"], REDACTED)
+        self.assertEqual(out["environment"]["TZ"], "UTC")
+        self.assertEqual(out["env"], [f"APP_KEY={REDACTED}", "TZ=UTC"])
+        self.assertEqual(out["envs"][0]["value"], REDACTED)
+
+    def test_label_records_keep_their_key_field(self):
+        # Labels are stored as {"key": ..., "value": ...}; "key" itself must not count as secret.
+        out = redact({"labels": [{"key": "com.example.role", "value": "web"}]})
+        self.assertEqual(out["labels"][0], {"key": "com.example.role", "value": "web"})

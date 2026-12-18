@@ -18,6 +18,7 @@ MCP_AUTH_TOKEN is not needed. Usage:
 Everything written passes through hexos-mcp's redact(), after embedded Compose
 YAML is parsed (a Compose string that doesn't parse is dropped). On top of that
 the script replaces IP and MAC addresses, e-mail addresses, the box's hostname,
+host names in URLs (except well-known public services),
 serial numbers, host IDs and GUIDs, and personal user names. The file is
 created readable by you only (0600). It is best effort: read the file before
 you share it.
@@ -134,6 +135,32 @@ _MAC = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![\w:])")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 KEEP_IPS = {"0.0.0.0", "127.0.0.1", "::", "::1"}
 
+# Hosts in URLs (scheme://host) are replaced unless they are public, non-personal services: a URL in
+# an app's env or portal can carry your own domain (e.g. a custom HexOS Anywhere domain). A HexOS
+# relay address <app>.<server-label>.relay.hexos.com keeps only its suffix: the label identifies you.
+_URL_HOST = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://(?:[^/\s@]*@)?)([a-z0-9](?:[a-z0-9\-]*[a-z0-9])?(?:\.[a-z0-9\-]+)*)")
+PUBLIC_HOST_SUFFIXES = (
+    "docker.io", "docker.com", "ghcr.io", "quay.io", "gcr.io", "pkg.dev", "lscr.io", "mcr.microsoft.com",
+    "github.com", "githubusercontent.com", "gitlab.com", "truenas.com", "ixsystems.com",
+    "hexos.com", "plex.tv", "tailscale.com", "cloudflare.com", "dynatrace.com",
+)
+RELAY_SUFFIX = ".relay.hexos.com"
+KEEP_HOSTS = {"localhost"}
+
+
+def _scrub_url_host(m: re.Match[str]) -> str:
+    prefix, host = m.group(1), m.group(2)
+    h = host.lower()
+    if h in KEEP_HOSTS or re.fullmatch(r"[\d.]+", h):  # IPs are handled by the IP pass
+        return m.group(0)
+    if h.endswith(RELAY_SUFFIX):
+        return prefix + "[HOST]" + RELAY_SUFFIX
+    if any(h == sfx or h.endswith("." + sfx) for sfx in PUBLIC_HOST_SUFFIXES):
+        return m.group(0)
+    if "." not in h:  # single-label names (container/service names such as "db") aren't personal
+        return m.group(0)
+    return prefix + "[HOST]"
+
 
 def _looks_like_ipv6(s: str) -> bool:
     if s in KEEP_IPS:
@@ -193,6 +220,7 @@ class Sanitizer:
         for literal in sorted(self.literals, key=len, reverse=True):
             if literal in s:
                 s = s.replace(literal, self.literals[literal])
+        s = _URL_HOST.sub(_scrub_url_host, s)
         s = _EMAIL.sub("[EMAIL]", s)
         s = _MAC.sub("[MAC]", s)
         ipv4 = _IPV4_REGISTRY if VERSION_KEYS.search(key) else _IPV4

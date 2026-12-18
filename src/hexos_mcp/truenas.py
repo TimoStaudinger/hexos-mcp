@@ -20,6 +20,7 @@ import itertools
 import json
 import logging
 import ssl
+import time
 from typing import Any, Protocol
 
 from .config import Config
@@ -37,6 +38,15 @@ class TrueNASConnectionError(TrueNASError):
     Unlike a failed method call, retrying right away is pointless and may count against TrueNAS's
     login rate limit.
     """
+
+
+class TrueNASLoginError(TrueNASConnectionError):
+    """TrueNAS rejected the login. Retrying immediately would count against its login rate limit."""
+
+
+# After a rejected login, don't try again for this long. TrueNAS allows 20 auth attempts a minute
+# and then locks out for 10 minutes; without this, every tool call would be one more attempt.
+LOGIN_RETRY_SECONDS = 60.0
 
 
 class TrueNASCallable(Protocol):
@@ -68,6 +78,7 @@ class TrueNASClient:
         self._ws: Any = None
         self._lock = asyncio.Lock()
         self._ids = itertools.count(1)
+        self._login_retry_at = 0.0  # time.monotonic() before which no new login is attempted
 
     async def _connect(self) -> None:
         try:
@@ -92,7 +103,13 @@ class TrueNASClient:
                 "certificate by default: set TRUENAS_CERT_FINGERPRINT to pin it, or TRUENAS_CA_FILE."
             ) from None
         except (OSError, asyncio.TimeoutError) as e:
-            raise TrueNASConnectionError(f"Cannot connect to TrueNAS at {cfg.truenas_url}: {e}") from None
+            # The full error (with the box's address) goes to the log only; tool results reach the model.
+            log.warning("Cannot connect to TrueNAS at %s: %s", cfg.truenas_url, e)
+            reason = getattr(e, "strerror", None) or type(e).__name__
+            raise TrueNASConnectionError(
+                f"Cannot connect to TrueNAS ({reason}). Check TRUENAS_HOST and that the box is up; "
+                "details are in the hexos-mcp log."
+            ) from None
 
         if cfg.cert_fingerprint:
             ssl_obj = ws.transport.get_extra_info("ssl_object")
@@ -115,11 +132,11 @@ class TrueNASClient:
             )
         except Exception as e:
             await self._reset()
-            raise TrueNASConnectionError(f"TrueNAS login failed: {e}") from None
+            raise TrueNASLoginError(f"TrueNAS login failed: {e}") from None
         response_type = (result or {}).get("response_type") if isinstance(result, dict) else None
         if response_type != "SUCCESS":
             await self._reset()
-            raise TrueNASConnectionError(
+            raise TrueNASLoginError(
                 f"TrueNAS login failed (response_type={response_type!r}). Check TRUENAS_USERNAME / "
                 "TRUENAS_API_KEY. Note: TrueNAS rate-limits failed logins."
             )
@@ -155,7 +172,17 @@ class TrueNASClient:
         async with self._lock:
             for attempt in (1, 2):
                 if self._ws is None:
-                    await self._connect()
+                    wait = self._login_retry_at - time.monotonic()
+                    if wait > 0:
+                        raise TrueNASLoginError(
+                            f"TrueNAS rejected the last login; not retrying for another {wait:.0f}s "
+                            "to stay under its login rate limit. Check TRUENAS_USERNAME / TRUENAS_API_KEY."
+                        )
+                    try:
+                        await self._connect()
+                    except TrueNASLoginError:
+                        self._login_retry_at = time.monotonic() + LOGIN_RETRY_SECONDS
+                        raise
                 try:
                     return await self._raw_call(method, *params)
                 except TrueNASError:

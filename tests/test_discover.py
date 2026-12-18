@@ -288,3 +288,26 @@ class ReportFile(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UrlHosts(unittest.TestCase):
+    def scrub(self, s, key="value"):
+        return discover.Sanitizer().scrub_string(s, key)
+
+    def test_personal_domains_in_urls_are_replaced(self):
+        self.assertEqual(self.scrub("https://nas.example.org/ui"), "https://[HOST]/ui")
+        self.assertEqual(self.scrub("NEXTCLOUD_URL=https://cloud.my-family.example:8443"),
+                         "NEXTCLOUD_URL=https://[HOST]:8443")
+        self.assertEqual(self.scrub("https://user@private.example.net/x"), "https://user@[HOST]/x")
+
+    def test_relay_label_is_replaced_but_suffix_kept(self):
+        self.assertEqual(self.scrub("https://hexos-mcp.k7pqm4tz.relay.hexos.com/mcp"),
+                         "https://[HOST].relay.hexos.com/mcp")
+
+    def test_public_services_and_local_names_are_kept(self):
+        for s in ("https://ghcr.io/owner/app", "https://registry-1.docker.io/v2/", "https://deck.hexos.com",
+                  "http://localhost:8080", "http://db:5432", "https://github.com/eshtek/hexos-docs"):
+            self.assertEqual(self.scrub(s), s)
+
+    def test_ip_urls_left_to_ip_pass(self):
+        self.assertEqual(self.scrub("http://192.0.2.10:30013/"), "http://[IP]:30013/")

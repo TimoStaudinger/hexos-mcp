@@ -274,7 +274,6 @@ async def storage_health(client: TrueNASCallable) -> dict[str, Any]:
             {
                 "name": d.get("name"),
                 "model": d.get("model"),
-                "serial": d.get("serial"),
                 "size_bytes": d.get("size"),
                 "type": d.get("type"),
                 "pool": d.get("pool"),

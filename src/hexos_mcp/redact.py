@@ -56,11 +56,19 @@ _VALUE_PATTERNS = [
 ]
 
 
+# "KEY", "PSK", "HMAC" and "JWT" as a separate word of a longer name: APP_KEY, NETBIRD_SETUP_KEY,
+# MASTER_KEY, WG_PSK, HMAC_SECRET, KEY_FILE. Not inside a word (KEYCLOAK_URL, keyboard, monkey),
+# and not a bare "key", which labels and settings records use as a plain field name.
+_SECRET_WORD_RE = re.compile(r"(^|[_\-.])(keys?|psk|hmac|jwt)([_\-.]|$)", re.IGNORECASE)
+
+
 def is_secret_key(key: str) -> bool:
     k = key.strip().lower()
     if k in _SAFE_KEYS:
         return False
-    return bool(_SECRET_KEY_RE.search(k))
+    if _SECRET_KEY_RE.search(k):
+        return True
+    return k not in ("key", "keys") and bool(_SECRET_WORD_RE.search(k))
 
 
 # A record like {"name": "DB_PASSWORD", "value": "..."}: the field naming the entry, and the fields

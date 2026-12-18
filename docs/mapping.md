@@ -21,7 +21,7 @@ The script is read-only. It calls only TrueNAS query/read methods and writes one
 
    The script stops at once if it can't connect or log in, so a wrong key doesn't use up TrueNAS's login rate limit.
 
-3. **Review `hexos-discovery.json` before you share it.** Everything goes through the server's `redact()`. On top of that, the script replaces IP and MAC addresses, e-mail addresses, the box's hostname, serial numbers, host IDs, GUIDs and personal user names (`user-1`, …). It drops full names, home directories and password hashes. It keeps app, dataset, share and folder names, because those are what the mapping is about. Rename anything you'd rather not share. The file is in `.gitignore`.
+3. **Review `hexos-discovery.json` before you share it.** Everything goes through the server's `redact()`. On top of that, the script replaces IP and MAC addresses, e-mail addresses, the box's hostname, host names in URLs other than well-known public services (a HexOS relay address keeps only `.relay.hexos.com`), serial numbers, host IDs, GUIDs and personal user names (`user-1`, …). It drops full names, home directories and password hashes. It keeps app, dataset, share and folder names, because those are what the mapping is about. Domain names that appear outside a URL (e.g. `VIRTUAL_HOST=nas.example.org`) are not caught. Rename anything you'd rather not share. The file is in `.gitignore`.
 
 ### What's in the file
 
